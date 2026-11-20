@@ -1743,6 +1743,9 @@ button:hover {
 }
 
 /* First-account setup shares the existing login appearance and language controls. */
+.oidc-sign-in {
+  margin-top: 10px;
+}
 .auth-help {
   color: var(--secondary);
   font-size: 11px;

@@ -27,6 +27,7 @@ export function AuthScreen({
   const [setupCode, setSetupCode] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [oidcEnabled, setOidcEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
 
@@ -62,6 +63,31 @@ export function AuthScreen({
       disposed = true;
     };
   }, [attempt, onAuthenticated]);
+
+  useEffect(() => {
+    if (screen !== "login") return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("oidc_error") === "1") {
+      setError("Pocket ID 登录未完成，请重试。");
+      url.searchParams.delete("oidc_error");
+      window.history.replaceState(window.history.state, "", url);
+    }
+
+    const controller = new AbortController();
+    // Older servers may have no OIDC endpoint. Local sign-in still works.
+    void fetch("/api/auth/oidc/status", {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const result = await response.json();
+        if (!controller.signal.aborted)
+          setOidcEnabled(result?.data?.enabled === true);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [screen]);
 
   const clearSecrets = () => {
     setPassword("");
@@ -303,6 +329,16 @@ export function AuthScreen({
                   <ArrowRight size={17} />
                 </button>
               </form>
+              {screen === "login" && oidcEnabled && (
+                <button
+                  type="button"
+                  className="full oidc-sign-in"
+                  disabled={busy}
+                  onClick={() => window.location.assign("/api/auth/oidc/start")}
+                >
+                  {t("使用 Pocket ID 登录")}
+                </button>
+              )}
             </>
           )}
         </div>

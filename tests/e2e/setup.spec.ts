@@ -16,6 +16,8 @@ async function mockServer(page: Page, serverOrigin = origin) {
     malformedStatus: false,
     csrfStatus: 200,
     meStatus: 401,
+    oidcEnabled: false,
+    oidcStatus: 200,
     postStatus: 200,
     postMessage: "初始化码无效或已过期",
     completeOnFailure: false,
@@ -32,6 +34,10 @@ async function mockServer(page: Page, serverOrigin = origin) {
     state.requests.push(`${request.method()} ${url.pathname}${url.search}`);
     const json = (status: number, value: unknown) =>
       route.fulfill({ status, json: value });
+    if (url.pathname === "/api/auth/oidc/status")
+      return json(state.oidcStatus, { data: { enabled: state.oidcEnabled } });
+    if (url.pathname === "/api/auth/oidc/start")
+      return route.fulfill({ status: 200, body: "Pocket ID" });
     if (url.pathname === "/api/v1/auth/setup") {
       if (request.method() === "GET") {
         await state.statusGate;
@@ -84,6 +90,49 @@ async function fillSetup(page: Page) {
   await page.getByLabel("确认密码", { exact: true }).fill(password);
   await page.getByLabel("一次性初始化码", { exact: true }).fill(setupCode);
 }
+
+test("Pocket ID becomes available after local initialization", async ({ page }) => {
+  const state = await mockServer(page);
+  state.oidcEnabled = true;
+  await page.goto(origin);
+  const oidc = page.getByRole("button", { name: "使用 Pocket ID 登录" });
+  await expect(page.getByRole("heading", { name: "创建首个账户" })).toBeVisible();
+  await expect(oidc).toHaveCount(0);
+  expect(state.requests).not.toContain("GET /api/auth/oidc/status");
+  await fillSetup(page);
+  await page.getByRole("button", { name: "创建账户", exact: true }).click();
+  await expect(oidc).toBeVisible();
+  await expect(page.getByRole("button", { name: "登录", exact: true })).toBeEnabled();
+  await oidc.click();
+  await expect(page).toHaveURL(origin + "/api/auth/oidc/start");
+  expect(state.loginPosts).toHaveLength(0);
+});
+
+for (const status of [200, 404]) {
+  test(`Pocket ID disabled or unavailable (${status}) preserves local login`, async ({ page }) => {
+    const state = await mockServer(page);
+    state.required = false;
+    state.oidcStatus = status;
+    const checked = page.waitForResponse(origin + "/api/auth/oidc/status");
+    await page.goto(origin);
+    await checked;
+    await expect(page.getByRole("button", { name: "使用 Pocket ID 登录" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "登录", exact: true })).toBeEnabled();
+  });
+}
+
+test("Pocket ID callback failure is localized and its flag is consumed", async ({ page }) => {
+  const state = await mockServer(page);
+  state.required = false;
+  state.oidcEnabled = true;
+  await page.goto(origin + "/?oidc_error=1&langtest=1");
+  await expect(page.getByRole("alert")).toHaveText("Pocket ID 登录未完成，请重试。");
+  await expect(page).toHaveURL(origin + "/?langtest=1");
+  await page.getByRole("button", { name: "界面语言", exact: true }).click();
+  await page.getByRole("button", { name: "English", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Sign in with Pocket ID" })).toBeEnabled();
+  await expect(page.getByRole("alert")).toHaveText("Pocket ID sign-in did not complete. Try again.");
+});
 
 const validPasswords = [
   "a".repeat(12),

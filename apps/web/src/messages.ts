@@ -50,6 +50,8 @@ export const english: Record<string, string> = {
   "该设备有 {count} 个未结束的终端，移除后将无法通过工作台访问。这不会结束设备上的任务。_one":
     "This device has {count} active terminal. Removing it prevents workspace access but does not stop tasks on the device.",
   登录: "Sign in",
+  "使用 Pocket ID 登录": "Sign in with Pocket ID",
+  "Pocket ID 登录未完成，请重试。": "Pocket ID sign-in did not complete. Try again.",
   远程终端: "Remote terminals",
   "在浏览器中访问你的设备终端。":
     "Access your devices’ terminals in your browser.",
