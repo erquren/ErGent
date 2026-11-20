@@ -81,6 +81,29 @@ ssh -N -o ExitOnForwardFailure=yes \
 
 后台运行、初始化码丢失或过期时，使用同一数据库执行 `setup-code`；也可通过 `admin-create` 创建账户。管理命令、交互输入和数据库路径说明见[命令参考](cli.md#账户与初始化)。
 
+### 可选：接入家庭站点的 Pocket ID
+
+ErGent 与家庭总站可以共用同一个 Pocket ID。为 ErGent 单独创建一个 **保密 OIDC 客户端**，限制可访问的用户组，并使用 ErGent 自己的客户端 ID 和密钥。若 ErGent 的 `--origin` 为 `https://remote.example.com`，在 Pocket ID 中登记的精确回调地址为 `https://remote.example.com/api/auth/oidc/callback`。[Pocket ID 应用接入说明](https://pocket-id.org/docs/setup/connect-an-app)
+
+先创建或选定原有 ErGent 账号。用该账号登录后，在浏览器中打开同站的 `/api/v1/auth/me`，取响应中的 `data.id`。在 Pocket ID 中确认用于 ErGent 客户端的用户标识 `sub`，把两个标识配成一对。邮箱、昵称和家庭站点的角色均不能代替这项映射。
+
+| ErGent 服务端环境变量 | 取值 |
+| --- | --- |
+| `ERGENT_OIDC_ISSUER` | Pocket ID 的 HTTPS origin，例如 `https://auth.example.com` |
+| `ERGENT_OIDC_CLIENT_ID` | ErGent 的 OIDC 客户端 ID |
+| `ERGENT_OIDC_CLIENT_SECRET` | 该客户端的密钥，仅放到服务端环境 |
+| `ERGENT_OIDC_BINDINGS` | JSON 对象，如 `{"Pocket-ID-用户-sub":"ErGent-用户-UUID"}`，部署时替换为真实标识 |
+
+给原生 Server 配置这四项环境变量并重启。在反向代理的访问日志中，回调请求只记录路径，省略包含授权码的查询字符串。
+
+现有 Docker 部署可在所用 Compose 文件后叠加 [Pocket ID 配置](../deploy/compose.pocket-id.yaml)。在 `.env` 里用单引号包住映射，例如 `ERGENT_OIDC_BINDINGS='{"实际的-sub":"本地用户-UUID"}'`。使用宿主机反向代理时运行：
+
+```sh
+docker compose --env-file .env -f deploy/compose.host-proxy.yaml -f deploy/compose.pocket-id.yaml up -d --build
+```
+
+登录页提供 Pocket ID 入口。家庭总站也可以直接链接到 ErGent 的 `/api/auth/oidc/start`。首次登录会在 Pocket ID 完成通行密钥验证；同一浏览器已有有效 SSO 会话时可以直接返回 ErGent。ErGent 为绑定的本地账号签发自己的会话，设备列表和操作继续受原有设备归属检查。已有 Agent 和设备无需重新注册。移除配置中的个人映射并重启可阻止其后续 SSO 登录；已建立的会话遵循 ErGent 自身的退出与过期规则。
+
 ## 4. 连接客户端
 
 登录网页后创建一次性设备注册令牌，按[客户端启动](agent.md)在开发机器上注册并运行 Agent。设备上线后，点击设备旁的 `+`，选择该机器上的目录创建终端。

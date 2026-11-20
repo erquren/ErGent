@@ -1,0 +1,8 @@
+# Merge with the chosen server deployment when enabling Pocket ID.
+services:
+  server:
+    environment:
+      ERGENT_OIDC_ISSUER: ${ERGENT_OIDC_ISSUER:?set the Pocket ID issuer}
+      ERGENT_OIDC_CLIENT_ID: ${ERGENT_OIDC_CLIENT_ID:?set the ErGent client ID}
+      ERGENT_OIDC_CLIENT_SECRET: ${ERGENT_OIDC_CLIENT_SECRET:?set the ErGent client secret}
+      ERGENT_OIDC_BINDINGS: ${ERGENT_OIDC_BINDINGS:?set the JSON subject to local user ID map}
