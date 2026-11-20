@@ -4,6 +4,7 @@ use tokio::sync::Mutex;
 
 async fn app(path: &std::path::Path) -> App {
     let app = App {
+        sso: None,
         db: crate::storage::open(path).await.unwrap(),
         origin: "http://localhost".into(),
         allowed_origins: vec!["http://localhost".into()],

@@ -1,8 +1,10 @@
 mod auth;
 mod login_guard;
+mod oidc;
 mod origin;
 mod routes;
 mod setup;
+mod sso;
 mod storage;
 mod transport;
 use axum::{
@@ -107,6 +109,7 @@ enum Command {
 #[derive(Clone)]
 pub struct App {
     db: SqlitePool,
+    sso: Option<Arc<sso::Sso>>,
     origin: String,
     allowed_origins: Vec<String>,
     allow_any_origin: bool,
@@ -292,6 +295,7 @@ async fn main() -> anyhow::Result<()> {
         } => {
             login_policy.validate()?;
             let parsed = origin::validate(&origin, allow_insecure_lan)?;
+            let sso = sso::Sso::from_env(&origin)?.map(Arc::new);
             let direct_tls = validate_tls_mode(
                 tls_mode,
                 tls_cert.is_some(),
@@ -332,6 +336,7 @@ async fn main() -> anyhow::Result<()> {
                 .execute(&db)
                 .await?;
             let app = App {
+                sso,
                 db,
                 origin: origin.clone(),
                 allowed_origins,
@@ -369,6 +374,9 @@ async fn main() -> anyhow::Result<()> {
             let mut http_shutdown = connections.shutdown.subscribe();
             let router = Router::new()
                 .nest("/api/v1", api)
+                .route("/api/auth/oidc/status", get(sso::status))
+                .route("/api/auth/oidc/start", get(sso::start))
+                .route("/api/auth/oidc/callback", get(sso::callback))
                 .route("/health/live", get(|| async { "ok" }))
                 .route("/health/ready", get(routes::ready))
                 .fallback_service(

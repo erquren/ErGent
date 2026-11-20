@@ -5,6 +5,7 @@ use tokio::sync::Mutex;
 async fn fixture() -> (tempfile::TempDir, App, SessionInfo) {
     let tmp = tempfile::tempdir().unwrap();
     let app = App {
+        sso: None,
         db: crate::storage::open(&tmp.path().join("server.db"))
             .await
             .unwrap(),

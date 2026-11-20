@@ -73,7 +73,7 @@ pub(crate) fn csrf(headers: &HeaderMap, expected: &str) -> Result<(), ApiError> 
     }
     Ok(())
 }
-fn set_cookie(app: &App, token: &str, age: u32) -> String {
+pub(crate) fn set_cookie(app: &App, token: &str, age: u32) -> String {
     format!(
         "ergent_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{}",
         if app.origin.starts_with("https:") {
@@ -197,26 +197,39 @@ pub async fn login(
         .execute(&mut *tx)
         .await?;
     let id: String = user.ok_or_else(ApiError::internal)?.get("id");
-    let token = secret();
-    let new_csrf = secret();
-    sqlx::query("DELETE FROM web_sessions WHERE token_hash=?")
-        .bind(hash(&old))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("INSERT INTO web_sessions VALUES(?,?,?,?)")
-        .bind(hash(&token))
-        .bind(&id)
-        .bind(&new_csrf)
-        .bind(now() + 43200)
-        .execute(&mut *tx)
-        .await?;
+    let previous_hash = hash(&old);
+    let (token, new_csrf) = issue_session(&mut tx, &id, Some(&previous_hash)).await?;
     tx.commit().await?;
-    app.close_auth(&hash(&old)).await;
+    app.close_auth(&previous_hash).await;
     Ok((
-        [(header::SET_COOKIE, set_cookie(&app, &token, 43200))],
+        [(header::SET_COOKIE, set_cookie(&app, &token, SESSION_AGE))],
         Json(json!({"data":{"user":{"id":id,"username":body.username},"csrfToken":new_csrf}})),
     )
         .into_response())
+}
+pub(crate) const SESSION_AGE: u32 = 43200;
+
+pub(crate) async fn issue_session(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    user_id: &str,
+    previous_hash: Option<&str>,
+) -> Result<(String, String), ApiError> {
+    if let Some(previous_hash) = previous_hash {
+        sqlx::query("DELETE FROM web_sessions WHERE token_hash=?")
+            .bind(previous_hash)
+            .execute(&mut **tx)
+            .await?;
+    }
+    let token = secret();
+    let csrf = secret();
+    sqlx::query("INSERT INTO web_sessions(token_hash,user_id,csrf,expires_at) VALUES(?,?,?,?)")
+        .bind(hash(&token))
+        .bind(user_id)
+        .bind(&csrf)
+        .bind(now() + i64::from(SESSION_AGE))
+        .execute(&mut **tx)
+        .await?;
+    Ok((token, csrf))
 }
 pub async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response, ApiError> {
     let id = identity(&app, &headers, true).await?;
@@ -307,6 +320,7 @@ mod login_tests {
 
     async fn app(path: &std::path::Path) -> App {
         App {
+            sso: None,
             db: crate::storage::open(path).await.unwrap(),
             origin: "http://localhost".into(),
             allowed_origins: vec!["http://localhost".into()],

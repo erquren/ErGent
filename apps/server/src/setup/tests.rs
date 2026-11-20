@@ -6,6 +6,7 @@ const PASSWORD: &str = "setup-test-password";
 
 async fn app(path: &std::path::Path) -> App {
     App {
+        sso: None,
         db: storage::open(path).await.unwrap(),
         origin: "https://setup.example".into(),
         allowed_origins: vec!["https://setup.example".into()],
