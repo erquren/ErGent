@@ -12,6 +12,7 @@ export function DeviceManager({
   onClose,
   onEnroll,
   onRename,
+  onChats,
   onRemove,
 }: {
   machines: MachineInfo[];
@@ -21,6 +22,7 @@ export function DeviceManager({
   onClose: () => void;
   onEnroll: () => void;
   onRename: (machine: MachineInfo) => void;
+  onChats: (machine: MachineInfo) => void;
   onRemove: (machine: MachineInfo) => void;
 }) {
   return (
@@ -78,6 +80,7 @@ export function DeviceManager({
                   machine={machine}
                   disabled={busy}
                   onRename={onRename}
+                  onChats={onChats}
                   onRemove={onRemove}
                 />
               </li>

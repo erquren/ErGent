@@ -167,13 +167,13 @@ export function AuthScreen({
           <img className="product-mark" src="/branding/logo.svg" alt="" />
           <img
             className="product-wordmark"
-            src="/branding/wordmark.png"
+            src="/branding/wordmark.svg"
             alt="ErGent"
           />
         </div>
         <div className="login-intro">
-          <h1>{t("远程终端")}</h1>
-          <p>{t("在浏览器中访问你的设备终端。")}</p>
+          <h1>{t("远程工作台")}</h1>
+          <p>{t("从浏览器连接你的设备，打开终端或与 Codex 对话。")}</p>
         </div>
       </section>
       <section

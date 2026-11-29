@@ -8,6 +8,8 @@ ErGent 是一个浏览器里的个人开发工作台，用于集中访问多台�
 
 支持多设备、终端卡片、断线重连、单写入者接管，以及终端重命名、配色、明暗主题和中英文界面。
 
+源码版工作区按 **会话** 和 **终端** 分栏。手机和电脑都可以按设备新建 Codex 会话，选择模型、推理强度、速度和执行权限，发送文字、图片、PDF 等附件，在任务执行中追加要求，并直接回答问题或处理审批。使用这些会话功能需要更新网页、Server 和 Agent，并在设备上安装并登录支持 `app-server` 的 Codex CLI。[会话使用说明](docs/behavior.md#codex-图文会话)
+
 服务端程序为 `ergent-server`，客户端程序为 `ergent-client`；Windows 下分别为 `ergent-server.exe` 和 `ergent-client.exe`。
 
 A personal development workspace in your browser, with native Agents exposing real shell terminals across your devices.

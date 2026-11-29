@@ -1,68 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="64 8 400 400" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
   <defs>
-    <linearGradient id="glass" x1="0.12" y1="0.08" x2="0.88" y2="0.92">
-      <stop offset="0" stop-color="#6EDCFF"/>
-      <stop offset="0.28" stop-color="#238BFF"/>
-      <stop offset="0.62" stop-color="#4D45F5"/>
-      <stop offset="1" stop-color="#A66BFF"/>
+    <linearGradient id="rim" x1="14" y1="4" x2="80" y2="93" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#e3e3e3"/>
+      <stop offset=".21" stop-color="#848484"/>
+      <stop offset=".47" stop-color="#414141"/>
+      <stop offset=".69" stop-color="#666"/>
+      <stop offset="1" stop-color="#bcbcbc"/>
     </linearGradient>
-    <linearGradient id="inner" x1="0.05" y1="0.05" x2="0.95" y2="0.95">
-      <stop offset="0" stop-color="#164DDA" stop-opacity=".96"/>
-      <stop offset=".52" stop-color="#258FEF" stop-opacity=".78"/>
-      <stop offset="1" stop-color="#67E3FF" stop-opacity=".9"/>
+    <linearGradient id="body" x1="21" y1="6" x2="70" y2="91" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4d4d4d"/>
+      <stop offset=".35" stop-color="#282828"/>
+      <stop offset=".73" stop-color="#141414"/>
+      <stop offset="1" stop-color="#2e2e2e"/>
     </linearGradient>
-    <linearGradient id="shine" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".9"/>
-      <stop offset=".32" stop-color="#FFFFFF" stop-opacity=".22"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    <linearGradient id="reflection" x1="10" y1="6" x2="63" y2="68" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff" stop-opacity=".41"/>
+      <stop offset=".53" stop-color="#fff" stop-opacity=".11"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
     </linearGradient>
-    <filter id="shadow" x="-40%" y="-40%" width="180%" height="180%">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="14" result="blur"/>
-      <feOffset dy="10" result="off"/>
-      <feColorMatrix in="off" type="matrix"
-        values="0 0 0 0 0.08  0 0 0 0 0.25  0 0 0 0 0.75  0 0 0 .34 0" result="shadow"/>
-      <feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>
-    </filter>
-    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
-      <feGaussianBlur stdDeviation="5" result="b"/>
-      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-    </filter>
-    <clipPath id="shapeClip">
-      <path d="M112 104 Q112 72 144 72 H383 Q413 72 402 98 L349 171 H285 L319 184 Q330 188 319 201 L286 240 L337 240 Q349 240 355 249 L402 310 Q414 327 389 327 H144 Q112 327 112 295 Z"/>
-    </clipPath>
+    <linearGradient id="pearl" x1="41" y1="27" x2="59" y2="72" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff"/>
+      <stop offset=".53" stop-color="#eee"/>
+      <stop offset="1" stop-color="#bbb"/>
+    </linearGradient>
+    <path id="face" d="M48 4C68.4 4 77.5 4.9 84 11.8S92 28 92 48s-1.4 29.6-8 36.2S68.4 92 48 92s-29.5-.9-36-7.8S4 68 4 48s1.4-29.6 8-36.2S27.6 4 48 4Z"/>
+    <clipPath id="lens"><use href="#face"/></clipPath>
   </defs>
-
-  <!-- Soft glass shadow / aura -->
-  <path d="M112 104 Q112 72 144 72 H383 Q413 72 402 98 L349 171 H285 L319 184 Q330 188 319 201 L286 240 L337 240 Q349 240 355 249 L402 310 Q414 327 389 327 H144 Q112 327 112 295 Z"
-        fill="#2D8FFF" opacity=".18" filter="url(#shadow)"/>
-
-  <!-- Main glass emblem -->
-  <path d="M112 104 Q112 72 144 72 H383 Q413 72 402 98 L349 171 H285 L319 184 Q330 188 319 201 L286 240 L337 240 Q349 240 355 249 L402 310 Q414 327 389 327 H144 Q112 327 112 295 Z"
-        fill="url(#glass)" stroke="#BCEEFF" stroke-width="5" stroke-opacity=".82" filter="url(#glow)"/>
-
-  <!-- Inner translucent layer -->
-  <path d="M128 112 Q128 91 149 91 H365 L327 146 H266 Q247 146 261 160 L284 181 L267 202 L244 224 Q234 234 249 248 H325 L364 298 H150 Q128 298 128 276 Z"
-        fill="url(#inner)" opacity=".72"/>
-
-  <!-- Glass highlight -->
-  <path d="M127 112 Q127 91 150 91 H365 L327 145 H268 Q249 145 262 160 L281 179 L239 219 Q228 229 241 241 H154 Q127 241 127 214 Z"
-        fill="url(#shine)" opacity=".72" clip-path="url(#shapeClip)"/>
-
-  <!-- Subtle bottom refraction -->
-  <path d="M125 273 Q160 301 207 300 H365 L391 322 H145 Q119 322 118 295 Z"
-        fill="#B9F5FF" opacity=".16"/>
-
-  <!-- Terminal prompt -->
-  <g filter="url(#glow)">
-    <path d="M180 150 L228 190 L180 230"
-          fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M247 231 H302"
-          fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round"/>
+  <use href="#face" fill="url(#body)" stroke="url(#rim)" stroke-width="2.5"/>
+  <g clip-path="url(#lens)">
+    <path d="M-10-4h112v15C66 15 44 62-9 62Z" fill="url(#reflection)"/>
+    <path d="M10 31C10.5 10.3 19.6 8 45.5 8" fill="none" stroke="#fff" stroke-opacity=".36" stroke-width="1.25" stroke-linecap="round"/>
+    <path d="M88 66c-1 19-10 22-30 22" fill="none" stroke="#fff" stroke-opacity=".26" stroke-width="1.2" stroke-linecap="round"/>
   </g>
-
-  <!-- Crisp inner glass rim -->
-  <path d="M112 104 Q112 72 144 72 H383 Q413 72 402 98 L349 171 H285"
-        fill="none" stroke="#FFFFFF" stroke-width="3" stroke-opacity=".72"/>
-  <path d="M286 240 H337 Q349 240 355 249 L402 310"
-        fill="none" stroke="#D8FAFF" stroke-width="3" stroke-opacity=".7"/>
+  <!-- The terminal chevron is cut through the folded E. -->
+  <path fill="url(#pearl)" fill-rule="evenodd" d="M27 25h44a1 1 0 0 1 .8 1.6L63 39H48l9.4 7.6a1.8 1.8 0 0 1 .1 2.7L48 57h15l8.8 12.4A1 1 0 0 1 71 71H27a4 4 0 0 1-4-4V29a4 4 0 0 1 4-4Zm4.4 12.2a2.5 2.5 0 0 0-.2 3.5l6.7 7.2-6.7 7.2a2.5 2.5 0 0 0 3.7 3.4l8.3-9a2.4 2.4 0 0 0 0-3.3l-8.3-8.9a2.5 2.5 0 0 0-3.5-.1Z"/>
 </svg>

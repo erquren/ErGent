@@ -1,11 +1,16 @@
 //! Shared preview protocol. It is deliberately distinct from the planned v1 wire contract.
+mod chat_input;
 pub mod inventory;
+pub use chat_input::{decode_chat_attachments, decode_chat_input, validate_chat_input};
 use inventory::InventoryChunk;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 pub const SUBPROTOCOL: &str = "ergent.preview.v3";
 pub const MAX_MESSAGE: usize = 64 * 1024;
+/// Only server-to-agent turn and steer commands carry inline attachments. Terminal messages
+/// and all agent-to-server events keep the ordinary preview transport limit.
+pub const MAX_CHAT_COMMAND: usize = 29 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -351,10 +356,165 @@ impl Event {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionMode {
+    #[default]
+    Default,
+    OnRequest,
+    AlwaysAllow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatServiceTier {
+    Default,
+    Fast,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatSettings {
+    pub model: Option<String>,
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<ChatServiceTier>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatFile {
+    pub name: String,
+    pub mime: String,
+    /// Base64 of the original bytes, without a data URL prefix.
+    pub data: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatModel {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub supported_reasoning_efforts: Vec<String>,
+    #[serde(default)]
+    pub default_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub supports_fast: bool,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatOption {
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatQuestion {
+    pub id: String,
+    pub header: String,
+    pub question: String,
+    pub is_other: bool,
+    pub is_secret: bool,
+    pub options: Vec<ChatOption>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum ChatCommand {
+    Create {
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings: Option<ChatSettings>,
+    },
+    Turn {
+        cwd: String,
+        thread_id: String,
+        text: String,
+        images: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<ChatFile>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings: Option<ChatSettings>,
+    },
+    ListModels {
+        cwd: String,
+    },
+    Steer {
+        request_id: String,
+        turn_id: String,
+        text: String,
+        images: Vec<String>,
+        files: Vec<ChatFile>,
+    },
+    Answer {
+        request_id: String,
+        answers: std::collections::BTreeMap<String, Vec<String>>,
+    },
+    Interrupt,
+    Approval {
+        request_id: String,
+        allow: bool,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum ChatEvent {
+    Models {
+        models: Vec<ChatModel>,
+    },
+    TurnStarted {
+        turn_id: String,
+    },
+    SteerResult {
+        request_id: String,
+        error: Option<String>,
+    },
+    QuestionRequested {
+        request_id: String,
+        questions: Vec<ChatQuestion>,
+    },
+    QuestionResolved {
+        request_id: String,
+    },
+    Ready {
+        thread_id: String,
+    },
+    AssistantDelta {
+        text: String,
+    },
+    Activity {
+        text: String,
+    },
+    ApprovalRequested {
+        request_id: String,
+        text: String,
+    },
+    ApprovalResolved {
+        request_id: String,
+    },
+    Completed,
+    Interrupted,
+    Failed {
+        message: String,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum AgentCommand {
     Welcome,
+    Chat {
+        chat_id: String,
+        command: ChatCommand,
+    },
     Create {
         operation_id: String,
         session_id: String,
@@ -378,6 +538,10 @@ pub enum AgentCommand {
 #[serde(tag = "type", content = "payload")]
 pub enum AgentEvent {
     InventoryChunk(InventoryChunk),
+    Chat {
+        chat_id: String,
+        event: ChatEvent,
+    },
     Hello {
         epoch: String,
         default_cwd: String,

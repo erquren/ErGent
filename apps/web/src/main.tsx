@@ -9,6 +9,8 @@ import {
   LogOut,
   Plus,
   Terminal as TerminalIcon,
+  MessageSquarePlus,
+  MessageSquare,
   X,
   Monitor,
   Copy,
@@ -48,7 +50,16 @@ import { normalizeName, nameValidationMessage } from "./names";
 import { CreatedSessions } from "./created-sessions";
 import { DeviceManager } from "./DeviceManager";
 import { DeviceTerminals } from "./DeviceTerminals";
+import { DeviceChats } from "./DeviceChats";
+import { ChatSettingsFields } from "./ChatSettings";
 import { DeviceMenu } from "./DeviceMenu";
+import { ChatView } from "./ChatView";
+import {
+  useChats,
+  deviceDefaults,
+  type ChatSettings,
+  type ChatSummary,
+} from "./chats";
 import { ModalDialog } from "./ModalDialog";
 import {
   deviceOrderKey,
@@ -139,6 +150,15 @@ function App() {
     </GlassPopover>
   );
   const [navOpen, setNavOpen] = useState(false);
+  const [sidebarSection, setSidebarSection] = useState<"chats" | "terminals">(
+    "terminals",
+  );
+  const [chatManagerId, setChatManagerId] = useState<string | null>(null);
+  const [dismissedChatNotices, setDismissedChatNotices] = useState<string[]>(
+    [],
+  );
+  const [newChatSettings, setNewChatSettings] =
+    useState<ChatSettings>(deviceDefaults);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [terminalListMachineId, setTerminalListMachineId] = useState<
@@ -199,6 +219,47 @@ function App() {
   const [finishedSession, setFinishedSession] = useState<SessionInfo | null>(
     null,
   );
+  const machineIds = JSON.stringify(
+    machines
+      .filter((m) => !m.revoked)
+      .map((m) => m.id)
+      .sort(),
+  );
+  const {
+    chats,
+    add: addChat,
+    observe: observeChat,
+    listError,
+  } = useChats(user, machineIds);
+  const activeChat = chats.find(
+    (chat) =>
+      selected === `chat/${chat.id}` &&
+      machines.some((m) => m.id === chat.machineId && !m.revoked),
+  );
+  const createChatKey = useRef("");
+  const selectWorkspace = (id: string | null) => {
+    if (id) setSidebarSection(id.startsWith("chat/") ? "chats" : "terminals");
+    setSelected(id);
+    if (user) {
+      try {
+        const key = `ergent.currentChat.${user}`;
+        if (id?.startsWith("chat/")) sessionStorage.setItem(key, id);
+        else sessionStorage.removeItem(key);
+      } catch {
+        /* Selection still works without browser storage. */
+      }
+    }
+  };
+  useEffect(() => {
+    if (!user) return;
+    try {
+      const saved = sessionStorage.getItem(`ergent.currentChat.${user}`);
+      setSelected(saved);
+      setSidebarSection(saved?.startsWith("chat/") ? "chats" : "terminals");
+    } catch {
+      /* A fresh view opens at the workspace overview. */
+    }
+  }, [user]);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   useEffect(() => {
@@ -209,7 +270,13 @@ function App() {
   const [connected, setConnected] = useState(false),
     [error, setError] = useState("");
   const [modal, setModal] = useState<
-      "create" | "enroll" | "rename" | "terminal-rename" | "remove" | null
+      | "create"
+      | "create-chat"
+      | "enroll"
+      | "rename"
+      | "terminal-rename"
+      | "remove"
+      | null
     >(null),
     [token, setToken] = useState("");
   const [editingSession, setEditingSession] = useState("");
@@ -384,7 +451,9 @@ function App() {
   const active =
       sessions.find((s) => s.id === selected) ??
       (finishedSession?.id === selected ? finishedSession : undefined),
-    machine = machines.find((m) => m.id === active?.machineId);
+    machine = machines.find(
+      (m) => m.id === (activeChat?.machineId ?? active?.machineId),
+    );
   const visible = machines.filter((m) => !m.revoked),
     online = visible.filter((m) => m.online);
   const orderedDevices = orderDevices(visible, deviceOrder);
@@ -445,6 +514,79 @@ function App() {
     setNavOpen(false);
     setModal("create");
   };
+  const newChat = (m?: MachineInfo, cwd?: string) => {
+    const target = m ?? (machine?.online ? machine : online[0]);
+    if (!target?.online) return;
+    setMachineId(target.id);
+    setNewChatSettings(deviceDefaults);
+    setCwd(cwd ?? target.defaultCwd);
+    const titles = new Set(
+      chats.filter((c) => c.machineId === target.id).map((c) => c.title),
+    );
+    let number = 1;
+    while (titles.has(`Codex ${number}`)) number++;
+    setTitle(`Codex ${number}`);
+    createChatKey.current = randomId();
+    setError("");
+    setNavOpen(false);
+    setModal("create-chat");
+  };
+  const createChat = () =>
+    act(async () => {
+      const tracker = createdSessions.current;
+      const chat = await api<ChatSummary>(
+        `/machines/${machineId}/chats`,
+        "POST",
+        {
+          title: normalizeName(title),
+          cwd,
+          ...(newChatSettings.model ? { model: newChatSettings.model } : {}),
+          ...(newChatSettings.reasoningEffort
+            ? { reasoningEffort: newChatSettings.reasoningEffort }
+            : {}),
+          ...(newChatSettings.serviceTier
+            ? { serviceTier: newChatSettings.serviceTier }
+            : {}),
+          ...(newChatSettings.permissionMode !== "default"
+            ? { permissionMode: newChatSettings.permissionMode }
+            : {}),
+        },
+        createChatKey.current,
+      );
+      if (tracker !== createdSessions.current) return;
+      addChat(chat);
+      setCollapsedMachines((items) => {
+        const next = new Set(items);
+        next.delete(chat.machineId);
+        return next;
+      });
+      setModal(null);
+      setTerminalListMachineId(null);
+      selectWorkspace(`chat/${chat.id}`);
+    });
+  const chatManagerMachine = machines.find(
+    (m) => m.id === chatManagerId && !m.revoked,
+  );
+  const openChatManager = (m: MachineInfo) => {
+    setManagerOpen(false);
+    setNavOpen(false);
+    setChatManagerId(m.id);
+  };
+  const pendingChats = chats.filter(
+    (c) =>
+      c.id !== activeChat?.id &&
+      !dismissedChatNotices.includes(`${c.id}/${c.status}`) &&
+      (c.status === "approval" || c.status === "question") &&
+      machines.some((m) => m.id === c.machineId && m.online && !m.revoked),
+  );
+  useEffect(() => {
+    setDismissedChatNotices((current) => {
+      const remaining = current.filter((key) =>
+        chats.some((chat) => key === `${chat.id}/${chat.status}`),
+      );
+      return remaining.length === current.length ? current : remaining;
+    });
+  }, [chats]);
   const create = () =>
     act(async () => {
       const tracker = createdSessions.current;
@@ -476,7 +618,7 @@ function App() {
             ? items
             : [...items, created],
         );
-        setSelected(created.id);
+        selectWorkspace(created.id);
         setTerminalListMachineId(null);
       }
     });
@@ -616,7 +758,7 @@ function App() {
           <img className="product-mark" src="/branding/logo.svg" alt="" />
           <img
             className="product-wordmark"
-            src="/branding/wordmark.png"
+            src="/branding/wordmark.svg"
             alt="ErGent"
           />
           <button
@@ -629,6 +771,28 @@ function App() {
             }}
           >
             <PanelLeftClose size={18} />
+          </button>
+        </div>
+        <div
+          className="chat-section-switch sidebar-sections"
+          role="group"
+          aria-label={t("工作区栏目")}
+        >
+          <button
+            type="button"
+            aria-pressed={sidebarSection === "chats"}
+            onClick={() => setSidebarSection("chats")}
+          >
+            <MessageSquare size={15} />
+            {t("会话")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={sidebarSection === "terminals"}
+            onClick={() => setSidebarSection("terminals")}
+          >
+            <TerminalIcon size={15} />
+            {t("终端")}
           </button>
         </div>
         <div className="section-heading">
@@ -654,7 +818,10 @@ function App() {
             </button>
           </div>
         </div>
-        <nav className="machine-list">
+        <nav
+          className="machine-list"
+          aria-label={t(sidebarSection === "chats" ? "会话" : "终端")}
+        >
           <span className="sr-only" aria-live="polite">
             {orderAnnouncement}
           </span>
@@ -736,9 +903,13 @@ function App() {
                   type="button"
                   className="machine-name machine-toggle"
                   aria-label={t(
-                    collapsedMachines.has(m.id)
-                      ? "展开 {name} 的终端"
-                      : "收起 {name} 的终端",
+                    sidebarSection === "chats"
+                      ? collapsedMachines.has(m.id)
+                        ? "展开 {name} 的会话"
+                        : "收起 {name} 的会话"
+                      : collapsedMachines.has(m.id)
+                        ? "展开 {name} 的终端"
+                        : "收起 {name} 的终端",
                     { name: m.name },
                   )}
                   aria-expanded={!collapsedMachines.has(m.id)}
@@ -760,12 +931,20 @@ function App() {
                   machine={m}
                   disabled={busy}
                   onRename={editMachine}
+                  onChat={newChat}
                   onRemove={confirmRemoveMachine}
                 />
                 <i className={`dot ${m.online ? "green" : ""}`} />
                 <button
-                  aria-label={t("在 {name} 新建终端", { name: m.name })}
-                  onClick={() => newTerminal(m)}
+                  aria-label={t(
+                    sidebarSection === "chats"
+                      ? "在 {name} 新建会话"
+                      : "在 {name} 新建终端",
+                    { name: m.name },
+                  )}
+                  onClick={() =>
+                    sidebarSection === "chats" ? newChat(m) : newTerminal(m)
+                  }
                   disabled={!m.online}
                 >
                   <Plus size={15} />
@@ -776,59 +955,125 @@ function App() {
                 id={`machine-sessions-${m.id}`}
                 hidden={collapsedMachines.has(m.id)}
               >
-                {sessions
-                  .filter((s) => s.machineId === m.id)
-                  .map((s) => (
-                    <button
-                      className={`session-card ${s.id === selected ? "selected" : ""}`}
-                      key={s.id}
-                      onClick={() => {
-                        setSelected(s.id);
-                        setNavOpen(false);
-                        setConfirmClose(false);
-                      }}
-                    >
-                      <TerminalIcon size={15} />
-                      <div>
-                        <strong>{s.title}</strong>
-                        {s.toolStatus && (
-                          <small
-                            className={`tool-state state-${s.toolStatus.state}`}
-                            title={
-                              m.online
+                {sidebarSection === "terminals" &&
+                  sessions
+                    .filter((s) => s.machineId === m.id)
+                    .map((s) => (
+                      <button
+                        className={`session-card ${s.id === selected ? "selected" : ""}`}
+                        key={s.id}
+                        onClick={() => {
+                          selectWorkspace(s.id);
+                          setNavOpen(false);
+                          setConfirmClose(false);
+                        }}
+                      >
+                        <TerminalIcon size={15} />
+                        <div>
+                          <strong>{s.title}</strong>
+                          {s.toolStatus && (
+                            <small
+                              className={`tool-state state-${s.toolStatus.state}`}
+                              title={
+                                m.online
+                                  ? toolLabel(s.toolStatus)
+                                  : t("离线 · 上次状态")
+                              }
+                            >
+                              {m.online
                                 ? toolLabel(s.toolStatus)
-                                : t("离线 · 上次状态")
+                                : `${t("离线")} · ${toolLabel(s.toolStatus)}`}
+                            </small>
+                          )}
+                        </div>
+                        <i
+                          className={`dot ${s.lifecycle === "running" && m.online ? "green" : ""}`}
+                        />
+                      </button>
+                    ))}
+                {sidebarSection === "chats" &&
+                  chats
+                    .filter((chat) => chat.machineId === m.id)
+                    .map((chat) => (
+                      <button
+                        key={chat.id}
+                        className={`session-card ${chat.id === activeChat?.id ? "selected" : ""}`}
+                        onClick={() => {
+                          selectWorkspace(`chat/${chat.id}`);
+                          setNavOpen(false);
+                          setConfirmClose(false);
+                        }}
+                      >
+                        <MessageSquare size={15} />
+                        <div>
+                          <strong>{chat.title}</strong>
+                          <small
+                            className={
+                              chat.status === "approval" ||
+                              chat.status === "question"
+                                ? "chat-attention"
+                                : ""
                             }
                           >
-                            {m.online
-                              ? toolLabel(s.toolStatus)
-                              : `${t("离线")} · ${toolLabel(s.toolStatus)}`}
+                            {t(
+                              chat.status === "approval"
+                                ? "等待审批"
+                                : chat.status === "question"
+                                  ? "等待回答"
+                                  : chat.status === "running"
+                                    ? "执行中"
+                                    : (chat.model ?? "Codex"),
+                            )}
                           </small>
-                        )}
-                      </div>
-                      <i
-                        className={`dot ${s.lifecycle === "running" && m.online ? "green" : ""}`}
-                      />
-                    </button>
-                  ))}
-                {!sessions.some((s) => s.machineId === m.id) && (
-                  <div className="no-sessions">{t("暂无终端")}</div>
+                        </div>
+                      </button>
+                    ))}
+                {sidebarSection === "terminals" &&
+                  !sessions.some((s) => s.machineId === m.id) && (
+                    <div className="no-sessions">{t("暂无终端")}</div>
+                  )}
+                {sidebarSection === "chats" && (
+                  <button
+                    className="manage-chats-link"
+                    onClick={() => {
+                      setChatManagerId(m.id);
+                      setNavOpen(false);
+                    }}
+                  >
+                    <Settings2 size={14} />
+                    {t("会话管理")}
+                  </button>
                 )}
               </div>
             </div>
           ))}
+          {listError && (
+            <div className="sidebar-empty" role="status">
+              {t(listError)}
+            </div>
+          )}
           {visible.length === 0 && (
             <div className="sidebar-empty">{t("暂无设备")}</div>
           )}
         </nav>
-        <button
-          className="new-terminal"
-          onClick={() => newTerminal()}
-          disabled={!online.length}
-        >
-          <Plus size={17} />
-          {t("新建终端")}
-        </button>
+        <div className="workspace-create-actions">
+          <button
+            className="new-terminal"
+            disabled={!online.length}
+            onClick={() => newChat()}
+          >
+            <MessageSquarePlus size={17} />
+            {t("新建会话")}
+          </button>
+          <button
+            className="new-terminal"
+            onClick={() => newTerminal()}
+            disabled={!online.length}
+          >
+            <TerminalIcon size={17} />
+            {t("新建终端")}
+          </button>
+        </div>
         <div className="sidebar-bottom">
           <span className="avatar">{user[0].toUpperCase()}</span>
           <div>
@@ -876,10 +1121,12 @@ function App() {
             aria-controls="machine-navigation"
             onClick={() => setNavOpen(!navOpen)}
           >
-            {t("设备 / 终端")}
+            <PanelLeftOpen size={16} aria-hidden="true" />
+            {t(activeChat ? "设备 / 会话" : "设备 / 终端")}
           </button>
-          <div>
+          <div className="workspace-crumb">
             <strong className="desktop-workspace-title">
+              {machine && <Monitor size={14} aria-hidden="true" />}
               {machine?.name || t("Overview")}
             </strong>
             <strong
@@ -910,7 +1157,21 @@ function App() {
             </button>
           </div>
         )}
-        {active ? (
+        {activeChat ? (
+          <ChatView
+            key={activeChat.id}
+            initial={activeChat}
+            online={!!machine?.online && connected}
+            onUpdate={addChat}
+            onSnapshot={observeChat}
+            onNewChat={
+              machine?.online && connected
+                ? (cwd) => newChat(machine, cwd)
+                : undefined
+            }
+            onResumeChat={machine ? () => openChatManager(machine) : undefined}
+          />
+        ) : active ? (
           <div className="terminal-page">
             <div className="terminal-heading">
               <div className="page-heading">
@@ -1163,24 +1424,43 @@ function App() {
           <div className="overview">
             <div className="overview-heading">
               <div>
-                <h1>{t("设备与终端")}</h1>
+                <h1>{t("工作台")}</h1>
               </div>
-              <button
-                className="primary"
-                onClick={() => newTerminal()}
-                disabled={!online.length}
-              >
-                <Plus size={17} />
-                {t("新建终端")}
-              </button>
+              <div className="overview-create-actions">
+                <button
+                  className="primary"
+                  onClick={() => newChat()}
+                  disabled={!online.length}
+                >
+                  <MessageSquarePlus size={17} />
+                  {t("新建会话")}
+                </button>
+                <button onClick={() => newTerminal()} disabled={!online.length}>
+                  <Plus size={17} />
+                  {t("新建终端")}
+                </button>
+              </div>
             </div>
             <div className="stats">
               <div>
-                <span>{t("在线设备")}</span>
+                <span>
+                  <Monitor size={14} aria-hidden="true" />
+                  {t("在线设备")}
+                </span>
                 <strong>{online.length}</strong>
               </div>
               <div>
-                <span>{t("运行中的终端")}</span>
+                <span>
+                  <MessageSquare size={14} aria-hidden="true" />
+                  {t("会话")}
+                </span>
+                <strong>{chats.length}</strong>
+              </div>
+              <div>
+                <span>
+                  <TerminalIcon size={14} aria-hidden="true" />
+                  {t("运行中的终端")}
+                </span>
                 <strong>
                   {
                     sessions.filter(
@@ -1213,6 +1493,8 @@ function App() {
                       machine={m}
                       disabled={busy}
                       onRename={editMachine}
+                      onChat={newChat}
+                      onChats={openChatManager}
                       onRemove={confirmRemoveMachine}
                     />
                   </div>
@@ -1250,17 +1532,46 @@ function App() {
           </div>
         )}
       </main>
-      {toolNotices.length > 0 && (
+      {(toolNotices.length > 0 || pendingChats.length > 0) && (
         <aside
           className="tool-notifications"
           aria-label={t("工具通知")}
           aria-live="polite"
         >
+          {pendingChats.map((chat) => (
+            <div className="tool-notification" key={chat.id}>
+              <button
+                onClick={() => {
+                  selectWorkspace(`chat/${chat.id}`);
+                  setNavOpen(false);
+                }}
+              >
+                <strong>
+                  {t(chat.status === "approval" ? "等待审批" : "等待回答")}
+                </strong>
+                <span>
+                  {machines.find((m) => m.id === chat.machineId)?.name} /{" "}
+                  {chat.title}
+                </span>
+              </button>
+              <button
+                aria-label={t("关闭工具通知")}
+                onClick={() =>
+                  setDismissedChatNotices((current) => [
+                    ...current,
+                    `${chat.id}/${chat.status}`,
+                  ])
+                }
+              >
+                <X size={16} />
+              </button>
+            </div>
+          ))}
           {toolNotices.map((n) => (
             <div className="tool-notification" key={n.eventId}>
               <button
                 onClick={() => {
-                  setSelected(n.sessionId);
+                  selectWorkspace(n.sessionId);
                   setCollapsedMachines((items) => {
                     const next = new Set(items);
                     next.delete(n.machineId);
@@ -1289,6 +1600,28 @@ function App() {
           ))}
         </aside>
       )}
+      {chatManagerMachine && (
+        <DeviceChats
+          key={chatManagerMachine.id}
+          machine={chatManagerMachine}
+          chats={chats.filter((c) => c.machineId === chatManagerMachine.id)}
+          onClose={() => setChatManagerId(null)}
+          onCreate={() => {
+            setChatManagerId(null);
+            newChat(chatManagerMachine);
+          }}
+          onSelect={(chat) => {
+            setChatManagerId(null);
+            selectWorkspace(`chat/${chat.id}`);
+            setNavOpen(false);
+          }}
+          onUpdate={(chat) => {
+            addChat(chat);
+            if (chat.archived && selected === `chat/${chat.id}`)
+              selectWorkspace(null);
+          }}
+        />
+      )}
       {terminalListMachine && (
         <DeviceTerminals
           machine={terminalListMachine}
@@ -1303,7 +1636,7 @@ function App() {
           }}
           onCreate={() => newTerminal(terminalListMachine)}
           onSelect={(session) => {
-            setSelected(session.id);
+            selectWorkspace(session.id);
             setConfirmClose(false);
             setNavOpen(false);
             setCollapsedMachines((items) => {
@@ -1326,6 +1659,7 @@ function App() {
             setError("");
           }}
           onEnroll={enroll}
+          onChats={openChatManager}
           onRename={editMachine}
           onRemove={confirmRemoveMachine}
         />
@@ -1346,15 +1680,17 @@ function App() {
         >
           <div className="modal-heading">
             <h2 id="modal-title">
-              {modal === "create"
-                ? t("新建终端")
-                : modal === "terminal-rename"
-                  ? t("重命名终端")
-                  : modal === "rename"
-                    ? t("重命名设备")
-                    : modal === "remove"
-                      ? t("移除「{name}」？", { name: deviceName })
-                      : t("接入设备")}
+              {modal === "create-chat"
+                ? t("新建会话")
+                : modal === "create"
+                  ? t("新建终端")
+                  : modal === "terminal-rename"
+                    ? t("重命名终端")
+                    : modal === "rename"
+                      ? t("重命名设备")
+                      : modal === "remove"
+                        ? t("移除「{name}」？", { name: deviceName })
+                        : t("接入设备")}
             </h2>
             <button
               aria-label={t("关闭弹窗")}
@@ -1477,11 +1813,11 @@ function App() {
                 {t("保存名称")}
               </button>
             </form>
-          ) : modal === "create" ? (
+          ) : modal === "create" || modal === "create-chat" ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void create();
+                void (modal === "create-chat" ? createChat() : create());
               }}
             >
               <label>
@@ -1489,7 +1825,9 @@ function App() {
                 <select
                   value={machineId}
                   onChange={(e) => {
+                    createChatKey.current = randomId();
                     setMachineId(e.target.value);
+                    setNewChatSettings(deviceDefaults);
                     setCwd(
                       machines.find((m) => m.id === e.target.value)
                         ?.defaultCwd || "",
@@ -1504,10 +1842,11 @@ function App() {
                 </select>
               </label>
               <label>
-                {t("终端名称")}
+                {t(modal === "create-chat" ? "会话名称" : "终端名称")}
                 <input
                   value={title}
                   onChange={(e) => {
+                    createChatKey.current = randomId();
                     setTitle(e.target.value);
                     e.target.setCustomValidity(
                       t(nameValidationMessage(e.target.value)),
@@ -1520,13 +1859,27 @@ function App() {
                 {t("设备上的工作目录")}
                 <input
                   value={cwd}
-                  onChange={(e) => setCwd(e.target.value)}
+                  onChange={(e) => {
+                    createChatKey.current = randomId();
+                    setCwd(e.target.value);
+                  }}
                   placeholder="/home/me/project"
                   required
                 />
               </label>
+              {modal === "create-chat" && (
+                <ChatSettingsFields
+                  machineId={machineId}
+                  cwd={cwd}
+                  value={newChatSettings}
+                  onChange={(next) => {
+                    setNewChatSettings(next);
+                    createChatKey.current = randomId();
+                  }}
+                />
+              )}
               <button className="primary full" disabled={busy}>
-                {t("创建并连接")}
+                {t(modal === "create-chat" ? "创建会话" : "创建并连接")}
                 <ArrowRight size={17} />
               </button>
             </form>

@@ -1,19 +1,12 @@
-// Regenerate browser assets from the original artwork: node scripts/generate-icons.cjs
+// Generate browser and install icons from the web artwork in apps/web/public/branding.
 const { chromium } = require("@playwright/test");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 (async () => {
   const dir = path.join(root, "apps/web/public");
-  await fs.mkdir(path.join(dir, "branding"), { recursive: true });
-  const mark = (
-    await fs.readFile(path.join(root, "ErGent_logo_mark.svg"), "utf8")
-  ).replace('viewBox="0 0 512 512"', 'viewBox="64 8 400 400"');
-  const word = await fs.readFile(
-    path.join(root, "ErGent_wordmark.svg"),
-    "utf8",
-  );
-  await fs.writeFile(path.join(dir, "branding/logo.svg"), mark);
+  const mark = await fs.readFile(path.join(dir, "branding/logo.svg"), "utf8");
+  const word = await fs.readFile(path.join(dir, "branding/wordmark.svg"), "utf8");
   await fs.writeFile(path.join(dir, "favicon.svg"), mark);
   const browser = await chromium.launch({ headless: true });
   try {
@@ -54,34 +47,21 @@ const root = path.resolve(__dirname, "..");
     );
     await fs.writeFile(
       path.join(dir, "apple-touch-icon.png"),
-      await png(mark, 180, "#14191f", 8),
+      await png(mark, 180, "#131313", 9),
     );
     await fs.writeFile(
       path.join(dir, "icon-maskable-512.png"),
-      await png(mark, 512, "#14191f", 64),
+      await png(mark, 512, "#131313", 64),
     );
-    await page.setViewportSize({ width: 1100, height: 300 });
-    await page.setContent(`<style>body{margin:0}</style>${word}`);
-    await page.evaluate(() => document.fonts.ready);
-    const box = await page.locator("svg > g").evaluate((el) => {
-      const b = el.getBBox();
-      return {
-        x: b.x - 30,
-        y: b.y - 30,
-        width: b.width + 60,
-        height: b.height + 60,
-      };
-    });
-    const cropped = word.replace(
-      'viewBox="0 0 1100 300"',
-      `viewBox="${box.x} ${box.y} ${box.width} ${box.height}"`,
-    );
-    await fs.writeFile(path.join(dir, "branding/wordmark.svg"), cropped);
-    const width = 960,
-      height = Math.ceil((width * box.height) / box.width);
+    await page.setContent(word);
+    const width = 480;
+    const height = await page.locator("svg").evaluate((el, width) => {
+      const viewBox = el.viewBox.baseVal;
+      return Math.round(width * viewBox.height / viewBox.width);
+    }, width);
     await page.setViewportSize({ width, height });
     await page.setContent(
-      `<style>body{margin:0}svg{width:100%;height:100%;display:block}</style>${cropped}`,
+      `<style>body{margin:0}svg{width:100%;height:100%;display:block}</style>${word}`,
     );
     await fs.writeFile(
       path.join(dir, "branding/wordmark.png"),

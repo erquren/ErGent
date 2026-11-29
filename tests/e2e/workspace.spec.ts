@@ -150,7 +150,7 @@ test("real terminals, card switching, browser refresh, server restart, and write
   await page.getByLabel("用户名").fill("admin");
   await page.getByLabel("密码").fill(password);
   await page.getByRole("button", { name: "登录" }).click();
-  await expect(page.getByRole("heading", { name: "设备与终端" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "工作台", exact: true })).toBeVisible();
   await page.screenshot({ path: "test-results/workspace-overview.png" });
   await page.getByRole("button", { name: "在 Test Mac 新建终端" }).click();
   await page.getByLabel("终端名称").fill("Build terminal");
@@ -1014,7 +1014,7 @@ test("rename persists across reconnect and exited terminals disappear", async ({
       ).toBeDisabled();
       await page.getByRole("button", { name: "关闭已结束的终端视图" }).click();
       await expect(
-        page.getByRole("heading", { name: "设备与终端" }),
+        page.getByRole("heading", { name: "工作台", exact: true }),
       ).toBeVisible();
       await expect(
         observer.locator(".session-card").filter({ hasText: title }),
@@ -1333,7 +1333,7 @@ test("language follows the device, persists across tabs, and keeps the terminal 
     await page.goto(origin);
     await observer.goto(origin);
     await expect(
-      page.getByRole("heading", { name: "Devices and terminals" }),
+      page.getByRole("heading", { name: "Workspace", exact: true }),
     ).toBeVisible();
     expect(await page.locator(".main").innerText()).not.toMatch(
       /[\u3400-\u9fff]/,

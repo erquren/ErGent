@@ -65,6 +65,31 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
     ))
     .execute(&mut *tx)
     .await?;
+    sqlx::raw_sql(include_str!("../../../migrations/0006_chats.sql"))
+        .execute(&mut *tx)
+        .await?;
+    if sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM pragma_table_info('chats') WHERE name='active_turn'",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+        == 0
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/0007_chat_controls.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    if sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM pragma_table_info('chats') WHERE name='reasoning_effort'",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+        == 0
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/0008_chat_inference.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     Ok(db)
 }

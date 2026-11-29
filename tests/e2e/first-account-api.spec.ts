@@ -351,7 +351,7 @@ test("real browser creates the first account, clears the secrets, and performs a
   await required(server, false);
   await page.getByLabel("密码", { exact: true }).fill(password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "设备与终端" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "工作台", exact: true })).toBeVisible();
   expect(errors).toEqual([]);
   expect((server.output.stdout + server.output.stderr).includes(code)).toBe(
     false,

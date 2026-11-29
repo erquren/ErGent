@@ -28,6 +28,8 @@ async fn app(path: &std::path::Path) -> App {
     app.hub.lock().await.agents.insert(
         "machine".into(),
         AgentLink {
+            chat_support: crate::ChatSupport::None,
+            model_requests: Default::default(),
             connection: "connection".into(),
             owner: "owner".into(),
             tx,

@@ -1,71 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="193.453125 -15 729.39697265625 303" width="1100" height="300">
-  <defs>
-    <linearGradient id="wordGradient" x1="0%" y1="20%" x2="100%" y2="80%">
-      <stop offset="0%" stop-color="#172B62"/>
-      <stop offset="18%" stop-color="#246DE2"/>
-      <stop offset="43%" stop-color="#18BDF4"/>
-      <stop offset="67%" stop-color="#3F66F5"/>
-      <stop offset="84%" stop-color="#7258F4"/>
-      <stop offset="100%" stop-color="#A05CFF"/>
-    </linearGradient>
-
-    <linearGradient id="highlight" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".85"/>
-      <stop offset="38%" stop-color="#FFFFFF" stop-opacity=".18"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
-    </linearGradient>
-
-    <filter id="softGlow" x="-20%" y="-40%" width="140%" height="180%">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="10" result="blur"/>
-      <feColorMatrix in="blur" type="matrix"
-        values="0 0 0 0 0.20
-                0 0 0 0 0.55
-                0 0 0 0 1
-                0 0 0 .32 0" result="glow"/>
-      <feMerge>
-        <feMergeNode in="glow"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-
-    <filter id="depth" x="-20%" y="-40%" width="140%" height="180%">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="3" result="b"/>
-      <feOffset dy="8" result="o"/>
-      <feColorMatrix in="o" type="matrix"
-        values="0 0 0 0 .04
-                0 0 0 0 .12
-                0 0 0 0 .35
-                0 0 0 .35 0" result="s"/>
-      <feMerge>
-        <feMergeNode in="s"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-  </defs>
-
-  <!-- Glass wordmark -->
-  <g filter="url(#softGlow)">
-    <text x="550" y="215"
-      text-anchor="middle"
-      font-family="SF Pro Rounded, Avenir Next Rounded, Arial Rounded MT Bold, Nunito, sans-serif"
-      font-size="205"
-      font-weight="800"
-      letter-spacing="-9"
-      fill="url(#wordGradient)"
-      stroke="#BDEFFF"
-      stroke-width="3"
-      stroke-opacity=".72"
-      paint-order="stroke fill"
-      filter="url(#depth)">ErGent</text>
-
-    <!-- glass highlight -->
-    <text x="550" y="209"
-      text-anchor="middle"
-      font-family="SF Pro Rounded, Avenir Next Rounded, Arial Rounded MT Bold, Nunito, sans-serif"
-      font-size="205"
-      font-weight="800"
-      letter-spacing="-9"
-      fill="url(#highlight)"
-      opacity=".34">ErGent</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 165 42" width="165" height="42">
+  <g fill="#171717">
+    <path d="M2 4h23v5.5H8.3v8h14.3v5.3H8.3v9.5h17.1V38H2Z"/>
+    <path d="M29.8 12.5h5.8v4c1.4-2.8 4.3-4.5 7.7-4.5 1.2 0 2.2.1 3 .4l-1.1 5.8c-.9-.2-1.7-.3-2.6-.3-4.2 0-6.7 2.7-6.7 7.1v13h-6.1Z"/>
+    <path d="M78.9 13.5l-5.8 1.8c-1.3-3.9-4.6-6.1-8.9-6.1-6.3 0-10.8 4.7-10.8 11.9 0 7.2 4.2 11.9 10.9 11.9 3.7 0 6.7-1.2 8.8-3.4v-5.1h-9.6v-5.4h15.5v13.2c-3.3 3.9-8.9 6.3-14.8 6.3-10.2 0-17.5-7.2-17.5-17.5S54.2 3.4 64.2 3.4c7.2 0 12.7 3.6 14.7 10.1Z"/>
+    <path fill-rule="evenodd" d="M108 27.1H89.6c.4 4.1 3.2 6.5 7 6.5 2.9 0 5-1 6.5-3.2l4.4 2.6c-2.1 3.6-5.8 5.6-11.1 5.6-7.6 0-13.1-5.4-13.1-13.3 0-7.8 5.3-13.4 12.6-13.4 7.5 0 12.2 5.2 12.2 12.8 0 .9 0 1.7-.1 2.4Zm-18.3-4.4h12.4c-.4-3.6-2.6-5.8-6.1-5.8-3.3 0-5.7 2.1-6.3 5.8Z"/>
+    <path d="M112.7 12.5h5.9V16c1.7-2.6 4.6-4.1 8.1-4.1 6 0 9.7 3.9 9.7 10.3V38h-6.1V23.1c0-3.7-1.7-5.8-5.2-5.8-3.7 0-6.3 2.6-6.3 6.7v14h-6.1Z"/>
+    <path d="M146.1 6.2h6.1v6.3h10.2v5h-10.2v12.1c0 2.5 1.3 3.7 3.9 3.7 1.8 0 3.2-.4 4.7-1l1.4 4.7c-1.9.9-4.2 1.5-7 1.5-5.8 0-9.1-2.8-9.1-8.4V17.5h-5.4v-5h5.4Z"/>
   </g>
 </svg>

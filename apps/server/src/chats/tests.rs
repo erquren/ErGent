@@ -1,0 +1,621 @@
+use super::*;
+use crate::{AgentLink, Connections, Hub};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use openidconnect::reqwest;
+use std::sync::Arc;
+use tokio::sync::{watch, Mutex};
+
+async fn read_json(request: reqwest::RequestBuilder) -> Value {
+    let res = request.send().await.unwrap().error_for_status().unwrap();
+    serde_json::from_slice(&res.bytes().await.unwrap()).unwrap()
+}
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    db: SqlitePool,
+    commands: mpsc::Receiver<AgentCommand>,
+    app: App,
+    server: tokio::task::JoinHandle<()>,
+    client: reqwest::Client,
+    origin: String,
+}
+impl Fixture {
+    async fn new(chat_support: ChatSupport) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = storage::open(&tmp.path().join("chats.db")).await.unwrap();
+        for user in ["alice", "bob"] {
+            sqlx::query("INSERT INTO users VALUES(?,?, 'unused')")
+                .bind(user)
+                .bind(user)
+                .execute(&db)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO web_sessions VALUES(?,?, 'csrf',?)")
+                .bind(storage::hash(user))
+                .bind(user)
+                .bind(storage::now() + 600)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO machines(id,owner_id,name,os,arch,credential_hash) VALUES('device','alice','Mac','macOS','arm64','unused')").execute(&db).await.unwrap();
+        let (sender, commands) = mpsc::channel(4);
+        let (stop, _) = watch::channel(false);
+        let mut hub = Hub::default();
+        hub.agents.insert(
+            "device".into(),
+            AgentLink {
+                chat_support,
+                model_requests: Default::default(),
+                connection: "link".into(),
+                owner: "alice".into(),
+                tx: sender,
+                stop,
+                ready: true,
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = App {
+            db: db.clone(),
+            sso: None,
+            origin: origin.clone(),
+            allowed_origins: vec![origin.clone()],
+            allow_any_origin: false,
+            trusted_proxies: vec![],
+            hub: Arc::new(Mutex::new(hub)),
+            login_locks: Arc::new(std::array::from_fn(|_| Mutex::new(()))),
+            login_policy: Default::default(),
+            connections: Connections::default(),
+        };
+        let api = router()
+            .layer(DefaultBodyLimit::max(64 * 1024))
+            .with_state(app.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        Self {
+            _tmp: tmp,
+            db,
+            commands,
+            app,
+            server,
+            client,
+            origin,
+        }
+    }
+    fn write(&self, path: &str, body: &Value, method: reqwest::Method) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, format!("{}{path}", self.origin))
+            .header("cookie", "ergent_session=alice")
+            .header("origin", &self.origin)
+            .header("x-csrf-token", "csrf")
+            .header("content-type", "application/json")
+            .body(body.to_string())
+    }
+    fn post(&self, path: &str, body: &Value) -> reqwest::RequestBuilder {
+        self.write(path, body, reqwest::Method::POST)
+    }
+    fn get(&self, path: &str, user: &str) -> reqwest::RequestBuilder {
+        self.client
+            .get(format!("{}{path}", self.origin))
+            .header("cookie", format!("ergent_session={user}"))
+    }
+    async fn record(&self, id: &str, event: ChatEvent) {
+        record(&self.db, "device", "link", id, event).await.unwrap();
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+#[tokio::test]
+async fn inference_settings_survive_resume_and_require_a_capable_agent() {
+    let mut f = Fixture::new(ChatSupport::Inference).await;
+    let key = Uuid::new_v4().to_string();
+    let body =
+        json!({"cwd":"/work","title":"Inference","reasoningEffort":"high","serviceTier":"fast"});
+    let create = |payload: &Value| {
+        f.post("/machines/device/chats", payload)
+            .header("idempotency-key", &key)
+    };
+    let created = read_json(create(&body)).await;
+    let id = created["data"]["id"].as_str().unwrap();
+    let path = format!("/chats/{id}");
+    assert_eq!(created["data"]["reasoningEffort"], "high");
+    assert_eq!(created["data"]["serviceTier"], "fast");
+    assert_eq!(read_json(create(&body)).await["data"]["id"], id);
+    for (field, value) in [("reasoningEffort", "medium"), ("serviceTier", "default")] {
+        let mut changed = body.clone();
+        changed[field] = json!(value);
+        assert_eq!(
+            create(&changed).send().await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+    }
+    assert!(
+        matches!(f.commands.try_recv().unwrap(), AgentCommand::Chat {
+        command: ChatCommand::Create { settings: Some(ChatSettings {
+            reasoning_effort: Some(e), service_tier: Some(ChatServiceTier::Fast), ..
+        }), .. }, ..
+    } if e == "high")
+    );
+    assert_eq!(
+        f.write(
+            &path,
+            &json!({"reasoningEffort":"low"}),
+            reqwest::Method::PATCH
+        )
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::CONFLICT
+    );
+    f.record(
+        id,
+        ChatEvent::Ready {
+            thread_id: "native-thread".into(),
+        },
+    )
+    .await;
+    let changed = read_json(f.write(
+        &path,
+        &json!({"serviceTier":"default"}),
+        reqwest::Method::PATCH,
+    ))
+    .await;
+    assert_eq!(changed["data"]["reasoningEffort"], "high");
+    assert_eq!(changed["data"]["serviceTier"], "default");
+    for invalid in [
+        json!({"serviceTier":"fastest"}),
+        json!({"reasoningEffort":"high\n"}),
+    ] {
+        assert_eq!(
+            f.write(&path, &invalid, reqwest::Method::PATCH)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let message = json!({"text":"Resume","requestId":Uuid::new_v4().to_string()});
+    let turn = format!("{path}/turn");
+    read_json(f.post(&turn, &message)).await;
+    assert!(
+        matches!(f.commands.try_recv().unwrap(), AgentCommand::Chat {
+        command: ChatCommand::Turn {thread_id, settings: Some(ChatSettings {
+            reasoning_effort: Some(e), service_tier: Some(ChatServiceTier::Default), ..
+        }), .. }, ..
+    } if e == "high" && thread_id == "native-thread")
+    );
+    f.record(id, ChatEvent::Completed).await;
+    f.app
+        .hub
+        .lock()
+        .await
+        .agents
+        .get_mut("device")
+        .unwrap()
+        .chat_support = ChatSupport::Controls;
+    let message = json!({"text":"Retry on old device","requestId":Uuid::new_v4().to_string()});
+    assert_eq!(
+        f.post(&turn, &message).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert!(f.commands.try_recv().is_err());
+    let cleared = read_json(f.write(
+        &path,
+        &json!({"reasoningEffort":null,"serviceTier":null}),
+        reqwest::Method::PATCH,
+    ))
+    .await;
+    assert!(
+        cleared["data"]["reasoningEffort"].is_null() && cleared["data"]["serviceTier"].is_null()
+    );
+    read_json(f.post(&turn, &message)).await;
+}
+
+#[tokio::test]
+async fn image_turn_survives_refresh_is_idempotent_and_belongs_to_its_owner() {
+    let mut f = Fixture::new(ChatSupport::Basic).await;
+    let db = f.db.clone();
+    let new_chat = json!({"cwd":"/work","title":"Test"});
+    let key = Uuid::new_v4().to_string();
+    let created = read_json(
+        f.post("/machines/device/chats", &new_chat)
+            .header("idempotency-key", &key),
+    )
+    .await;
+    let id = created["data"]["id"].as_str().unwrap();
+    assert!(matches!(
+        f.commands.recv().await,
+        Some(AgentCommand::Chat {
+            command: ChatCommand::Create { .. },
+            ..
+        })
+    ));
+    let duplicate = read_json(
+        f.post("/machines/device/chats", &new_chat)
+            .header("idempotency-key", &key),
+    )
+    .await;
+    assert_eq!(duplicate["data"]["id"], id);
+    let path = format!("/chats/{id}");
+    let turn_path = format!("{path}/turn");
+    record(
+        &db,
+        "device",
+        "link",
+        id,
+        ChatEvent::Ready {
+            thread_id: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut bytes = vec![42; 80 * 1024];
+    bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    let image_url = format!("data:image/png;base64,{}", STANDARD.encode(&bytes));
+    let input = json!({"requestId":Uuid::new_v4().to_string(),"text":"","images":[image_url]});
+    assert!(f
+        .post(&turn_path, &input)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    assert!(f
+        .post(&turn_path, &input)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    let Some(AgentCommand::Chat {
+        command: ChatCommand::Turn {
+            images, thread_id, ..
+        },
+        ..
+    }) = f.commands.recv().await
+    else {
+        panic!("missing turn");
+    };
+    assert_eq!(images, vec![image_url]);
+    assert!(thread_id.is_empty());
+    assert!(f.commands.try_recv().is_err());
+    record(
+        &db,
+        "device",
+        "link",
+        id,
+        ChatEvent::Ready {
+            thread_id: "native-id".into(),
+        },
+    )
+    .await
+    .unwrap();
+    record(
+        &db,
+        "other-device",
+        "link",
+        id,
+        ChatEvent::Failed {
+            message: "wrong device".into(),
+        },
+    )
+    .await
+    .unwrap();
+    record(
+        &db,
+        "device",
+        "link",
+        id,
+        ChatEvent::ApprovalRequested {
+            request_id: "req".into(),
+            text: "Allow file edit?".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let history = read_json(f.get(&path, "alice")).await;
+    assert_eq!(history["data"]["chat"]["approval"]["requestId"], "req");
+    let attachment = history["data"]["events"][1]["images"][0]
+        .as_str()
+        .unwrap()
+        .strip_prefix("/api/v1")
+        .unwrap();
+    assert_eq!(
+        f.get(attachment, "alice")
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .as_ref(),
+        bytes
+    );
+    for restricted in [attachment, &path] {
+        assert_eq!(
+            f.get(restricted, "bob").send().await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    let approval = json!({"requestId":"req","allow":false});
+    assert!(f
+        .post(&format!("{path}/approval"), &approval)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    assert!(matches!(
+        f.commands.recv().await,
+        Some(AgentCommand::Chat {
+            command: ChatCommand::Approval { allow: false, .. },
+            ..
+        })
+    ));
+    assert_eq!(
+        f.post(&format!("{path}/approval"), &approval)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    disconnect(&db, Some("old-link")).await.unwrap();
+    record(
+        &db,
+        "device",
+        "link",
+        id,
+        ChatEvent::ApprovalResolved {
+            request_id: "req".into(),
+        },
+    )
+    .await
+    .unwrap();
+    record(
+        &db,
+        "device",
+        "link",
+        id,
+        ChatEvent::AssistantDelta {
+            text: "hello".into(),
+        },
+    )
+    .await
+    .unwrap();
+    disconnect(&db, Some("link")).await.unwrap();
+    record(&db, "device", "link", id, ChatEvent::Completed)
+        .await
+        .unwrap();
+    let cursor = history["data"]["events"][2]["id"].as_i64().unwrap();
+    let resumed = read_json(f.get(&format!("{path}?after={cursor}"), "alice")).await;
+    assert_eq!(resumed["data"]["chat"]["status"], "interrupted");
+    assert_eq!(resumed["data"]["chat"]["canSend"], true);
+    let incremental = resumed["data"]["events"].as_array().unwrap();
+    assert_eq!(incremental.len(), 3);
+    assert_eq!(incremental[1]["text"], "hello");
+}
+
+#[tokio::test]
+async fn chat_controls_preserve_acknowledgements_and_attachment_access() {
+    let mut f = Fixture::new(ChatSupport::Inference).await;
+    let models_task = tokio::spawn(read_json(
+        f.get("/machines/device/chat-models?cwd=/work", "alice"),
+    ));
+    let Some(AgentCommand::Chat {
+        chat_id: query_id,
+        command: ChatCommand::ListModels { cwd },
+    }) = f.commands.recv().await
+    else {
+        panic!("model request")
+    };
+    assert_eq!(cwd, "/work");
+    model_response(
+        &f.app,
+        "device",
+        "link",
+        &query_id,
+        ChatEvent::Models {
+            models: vec![ergent_protocol::ChatModel {
+                id: "my-model".into(),
+                label: "My Model".into(),
+                supported_reasoning_efforts: vec!["medium".into(), "high".into()],
+                default_reasoning_effort: Some("medium".into()),
+                supports_fast: true,
+                is_default: true,
+            }],
+        },
+    )
+    .await;
+    let catalog = models_task.await.unwrap();
+    assert_eq!(catalog["data"]["inferenceControls"], true);
+    assert_eq!(
+        catalog["data"]["models"][0],
+        json!({
+            "id":"my-model","displayName":"My Model","supportedReasoningEfforts":["medium","high"],
+            "defaultReasoningEffort":"medium","supportsFast":true,"isDefault":true
+        })
+    );
+
+    let created=read_json(f.post("/machines/device/chats",&json!({"cwd":"/work","title":"Documents","model":"my-model","permissionMode":"alwaysAllow"}))).await;
+    let id = created["data"]["id"].as_str().unwrap();
+    let path = format!("/chats/{id}");
+    assert!(matches!(
+        f.commands.recv().await,
+        Some(AgentCommand::Chat {
+            command: ChatCommand::Create {
+                settings: Some(ChatSettings {
+                    permission_mode: PermissionMode::AlwaysAllow,
+                    ..
+                }),
+                ..
+            },
+            ..
+        })
+    ));
+    f.record(
+        id,
+        ChatEvent::Ready {
+            thread_id: String::new(),
+        },
+    )
+    .await;
+    let turn = json!({"requestId":Uuid::new_v4().to_string(),"text":"Read this","files":[{"name":"说明.pdf","mime":"application/pdf","data":STANDARD.encode(b"%PDF-1.7\n")} ]});
+    read_json(f.post(&format!("{path}/turn"), &turn)).await;
+    let Some(AgentCommand::Chat {
+        command:
+            ChatCommand::Turn {
+                files,
+                settings: Some(settings),
+                ..
+            },
+        ..
+    }) = f.commands.recv().await
+    else {
+        panic!("turn")
+    };
+    assert_eq!(settings.model.as_deref(), Some("my-model"));
+    assert_eq!(files[0].name, "说明.pdf");
+    let history = read_json(f.get(&path, "alice")).await;
+    let file = history["data"]["events"][1]["files"][0]["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("/api/v1")
+        .unwrap();
+    let response = f.get(file, "alice").send().await.unwrap();
+    assert!(response.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .starts_with("attachment;"));
+    assert_eq!(&response.bytes().await.unwrap()[..], b"%PDF-1.7\n");
+    assert_eq!(
+        f.get(file, "bob").send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    f.record(
+        id,
+        ChatEvent::TurnStarted {
+            turn_id: "turn".into(),
+        },
+    )
+    .await;
+    let steer_path = format!("{path}/steer");
+    let request = Uuid::new_v4().to_string();
+    let steer = json!({"requestId":request,"expectedTurnId":"turn","text":"continue"});
+    let mut stale = steer.clone();
+    stale["expectedTurnId"] = json!("stale");
+    assert_eq!(
+        f.post(&steer_path, &stale).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            read_json(f.post(&steer_path, &steer)).await["data"]["queued"],
+            true
+        );
+    }
+    assert!(
+        matches!(f.commands.try_recv().unwrap(),AgentCommand::Chat{command:ChatCommand::Steer{turn_id,..},..} if turn_id=="turn")
+    );
+    assert!(f.commands.try_recv().is_err());
+    let history = read_json(f.get(&path, "alice")).await;
+    assert!(!history["data"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["text"] == "continue"));
+    f.record(
+        id,
+        ChatEvent::SteerResult {
+            request_id: request.clone(),
+            error: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        read_json(f.post(&steer_path, &steer)).await["data"]["accepted"],
+        true
+    );
+    let qjson = json!([{"id":"choice","header":"Choose","question":"Which one?","isOther":false,"isSecret":false,"options":[{"label":"A","description":"Alpha"}]},{"id":"secret","header":"Secret","question":"Value?","isOther":false,"isSecret":true,"options":[]}]);
+    f.record(
+        id,
+        ChatEvent::QuestionRequested {
+            request_id: "q".into(),
+            questions: serde_json::from_value(qjson).unwrap(),
+        },
+    )
+    .await;
+    assert_eq!(
+        read_json(f.get(&path, "alice")).await["data"]["chat"]["question"]["questions"][0]["id"],
+        "choice"
+    );
+    let answer_path = format!("{path}/answer");
+    let mut answer =
+        json!({"requestId":"q","answers":{"choice":["invalid"],"secret":["private-value"]}});
+    assert_eq!(
+        f.post(&answer_path, &answer).send().await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    answer["answers"]["choice"] = json!(["A"]);
+    read_json(f.post(&answer_path, &answer)).await;
+    assert!(
+        matches!(f.commands.try_recv().unwrap(),AgentCommand::Chat{command:ChatCommand::Answer{answers,..},..} if answers["secret"]==["private-value"])
+    );
+    f.record(
+        id,
+        ChatEvent::QuestionResolved {
+            request_id: "q".into(),
+        },
+    )
+    .await;
+    let mut unconfirmed = steer.clone();
+    unconfirmed["requestId"] = json!(Uuid::new_v4().to_string());
+    read_json(f.post(&steer_path, &unconfirmed)).await;
+    f.record(id, ChatEvent::Completed).await;
+    assert_eq!(
+        f.post(&steer_path, &unconfirmed)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let history = read_json(f.get(&path, "alice")).await;
+    assert!(!history.to_string().contains("private-value"));
+    assert!(history["data"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["kind"] == "steer_failed"));
+    let patch = json!({"archived":true,"title":"Archived","model":null,"permissionMode":"default"});
+    let result = read_json(f.write(&path, &patch, reqwest::Method::PATCH)).await;
+    assert_eq!(result["data"]["archived"], true);
+    assert!(result["data"]["model"].is_null());
+    assert_eq!(
+        read_json(f.get("/machines/device/chats", "alice")).await["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        read_json(f.get("/machines/device/chats?archived=true", "alice")).await["data"]["items"][0]
+            ["id"],
+        id
+    );
+    read_json(f.write(&path, &json!({"archived":false}), reqwest::Method::PATCH)).await;
+    assert_eq!(
+        read_json(f.get("/machines/device/chats", "alice")).await["data"]["items"][0]["id"],
+        id
+    );
+}

@@ -57,7 +57,7 @@ dialog.modal {
   color: var(--text);
 }
 dialog::backdrop {
-  background: #10192d66;
+  background: #11111166;
   backdrop-filter: blur(4px);
 }
 .modal-heading h2 {

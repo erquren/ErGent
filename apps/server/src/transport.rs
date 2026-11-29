@@ -1,7 +1,7 @@
 use crate::{
     auth, deliver,
     storage::{hash, now},
-    AgentLink, ApiError, App, Viewer,
+    AgentLink, ApiError, App, ChatSupport, Viewer,
 };
 use axum::{
     extract::{
@@ -61,12 +61,24 @@ pub async fn agent_upgrade(
         .ok_or_else(ApiError::unauthorized)?;
     let machine: String = row.get("id");
     let owner: String = row.get("owner_id");
+    let enabled = |name: &str| headers.get(name).is_some_and(|v| v == "1");
+    let chat_support = if !enabled("x-ergent-chat") {
+        ChatSupport::None
+    } else if !enabled("x-ergent-chat-controls") {
+        ChatSupport::Basic
+    } else if enabled("x-ergent-chat-inference") {
+        ChatSupport::Inference
+    } else {
+        ChatSupport::Controls
+    };
     let shutdown = app.connections.register()?;
     Ok(ws
         .protocols([SUBPROTOCOL])
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| agent_socket(app, socket, machine, owner, shutdown)))
+        .on_upgrade(move |socket| {
+            agent_socket(app, socket, machine, owner, chat_support, shutdown)
+        }))
 }
 pub async fn browser_upgrade(
     State(app): State<App>,
@@ -86,8 +98,15 @@ pub async fn browser_upgrade(
         }))
 }
 async fn send<T: serde::Serialize>(socket: &mut WebSocket, value: &T) -> Result<(), ()> {
+    send_limited(socket, value, MAX_MESSAGE).await
+}
+async fn send_limited<T: serde::Serialize>(
+    socket: &mut WebSocket,
+    value: &T,
+    limit: usize,
+) -> Result<(), ()> {
     let data = serde_json::to_string(value).map_err(|_| ())?;
-    if data.len() > MAX_MESSAGE {
+    if data.len() > limit {
         return Err(());
     }
     tokio::time::timeout(
@@ -112,6 +131,7 @@ async fn agent_socket(
     mut socket: WebSocket,
     machine: String,
     owner: String,
+    chat_support: ChatSupport,
     mut shutdown: watch::Receiver<bool>,
 ) {
     if *shutdown.borrow() {
@@ -128,6 +148,8 @@ async fn agent_socket(
         if let Some(old) = hub.agents.insert(
             machine.clone(),
             AgentLink {
+                chat_support,
+                model_requests: Default::default(),
                 connection: connection.clone(),
                 owner: owner.clone(),
                 tx,
@@ -148,7 +170,11 @@ async fn agent_socket(
             _ = cancelled(&mut shutdown) => break,
             _ = stopped.changed() => break,
             _ = heartbeat.tick() => { if inventory_started.is_some_and(|t|t.elapsed()>Duration::from_secs(TRANSFER_TIMEOUT_SECS)) || last.elapsed()>Duration::from_secs(45) || ping(&mut socket).await.is_err() { break; } }
-            command = rx.recv() => { let Some(command)=command else { break }; if send(&mut socket,&command).await.is_err() { break; } }
+            command = rx.recv() => {
+                let Some(command)=command else { break };
+                let limit = if matches!(command,AgentCommand::Chat{ command:ergent_protocol::ChatCommand::Turn{..}|ergent_protocol::ChatCommand::Steer{..},.. }) { ergent_protocol::MAX_CHAT_COMMAND } else { MAX_MESSAGE };
+                if send_limited(&mut socket, &command, limit).await.is_err() { break; }
+            }
             message = socket.recv() => {
                 let Some(Ok(message))=message else { break }; last=Instant::now();
                 let current = app.hub.lock().await.agents.get(&machine).is_some_and(|a| a.connection==connection);
@@ -175,6 +201,12 @@ async fn agent_socket(
                         event => { if inventory.in_progress() { break; } event }
                     };
                     match event {
+                        AgentEvent::Chat { chat_id, event } => {
+                            if chat_support == ChatSupport::None || epoch.is_none() {break;}
+                            if chat_id.starts_with("models/") {
+                                crate::chats::model_response(&app,&machine,&connection,&chat_id,event).await;
+                            } else if crate::chats::record(&app.db, &machine, &connection, &chat_id, event).await.is_err() { break; }
+                        }
                         AgentEvent::InventoryChunk(_) => unreachable!(),
                         AgentEvent::Hello { epoch: e, default_cwd, sessions } => {
                             if epoch.is_some() || e.is_empty() || e.len()>128 || default_cwd.len()>4096 { break; }
@@ -210,7 +242,7 @@ async fn agent_socket(
             }
         }
     }
-    {
+    let replaced = {
         let mut hub = app.hub.lock().await;
         if hub
             .agents
@@ -230,10 +262,16 @@ async fn agent_socket(
             }) {
                 let _ = viewer.stop.send(true);
             }
+            false
         } else {
-            // A replaced connection must not invalidate the replacement's operations.
-            return;
+            true
         }
+    };
+    if let Err(err) = crate::chats::disconnect(&app.db, Some(&connection)).await {
+        tracing::error!(error=%err, "chat disconnect cleanup failed");
+    }
+    if replaced {
+        return;
     }
     let _ = sqlx::query(
         "UPDATE operations SET status='unknown' WHERE machine_id=? AND status='pending'",

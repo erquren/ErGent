@@ -336,7 +336,7 @@ test("existing-account login remains available and restores authenticated sessio
   await expect(page.locator(".setup-security")).toHaveCount(0);
   state.meStatus = 200;
   await page.reload();
-  await expect(page.getByRole("heading", { name: "设备与终端" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "工作台", exact: true })).toBeVisible();
 });
 
 test("setup masks secrets, confirms the password, submits once, then clears secrets before login", async ({
@@ -419,7 +419,7 @@ test("setup masks secrets, confirms the password, submits once, then clears secr
   ).toBeTruthy();
   await page.getByLabel("密码", { exact: true }).fill(password);
   await page.getByRole("button", { name: "登录" }).click();
-  await expect(page.getByRole("heading", { name: "设备与终端" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "工作台", exact: true })).toBeVisible();
   expect(state.loginPosts).toEqual([{ username: "first-user", password }]);
 });
 

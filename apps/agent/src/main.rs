@@ -1,3 +1,4 @@
+mod chat;
 mod close_requests;
 mod tls;
 mod tool_events;
@@ -5,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use ergent_protocol::{
     inventory::{chunks, encode_message, TRANSFER_TIMEOUT_SECS},
-    AgentCommand, AgentEvent, Event, MAX_MESSAGE, SUBPROTOCOL,
+    AgentCommand, AgentEvent, Event, MAX_CHAT_COMMAND, MAX_MESSAGE, SUBPROTOCOL,
 };
 use ergent_terminal::TerminalManager;
 use fs4::fs_std::FileExt;
@@ -237,9 +238,16 @@ async fn connect(
     request
         .headers_mut()
         .insert("sec-websocket-protocol", SUBPROTOCOL.parse()?);
+    request.headers_mut().insert("x-ergent-chat", "1".parse()?);
+    request
+        .headers_mut()
+        .insert("x-ergent-chat-controls", "1".parse()?);
+    request
+        .headers_mut()
+        .insert("x-ergent-chat-inference", "1".parse()?);
     let ws_config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE))
-        .max_frame_size(Some(MAX_MESSAGE));
+        .max_message_size(Some(MAX_CHAT_COMMAND))
+        .max_frame_size(Some(MAX_CHAT_COMMAND));
     let (mut ws, response) = tokio::time::timeout(
         Duration::from_secs(15),
         tokio_tungstenite::connect_async_tls_with_config(
@@ -267,6 +275,8 @@ async fn connect(
     let mut transfer_id = 0;
     send_event(&mut ws, &hello, &mut transfer_id).await?;
     let mut close_requests = tokio::task::JoinSet::new();
+    let mut chat_workers = chat::ChatWorkers::default();
+    let (chat_tx, mut chat_events) = tokio::sync::mpsc::channel(128);
     let mut last = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     loop {
@@ -275,6 +285,7 @@ async fn connect(
                 let reply=reply.context("关闭任务队列为空")??;
                 send_event(&mut ws,&reply,&mut transfer_id).await?;
             }
+            Some(event)=chat_events.recv()=>{send_event(&mut ws,&event,&mut transfer_id).await?;}
             event=events.recv()=>{
                 // Lag means the stream has a gap. Reconnect and require a fresh snapshot instead of corrupting the screen.
                 let event=event.context("输出队列落后，重新同步")?;
@@ -289,7 +300,9 @@ async fn connect(
                 match message?{
                     Message::Text(data)=>{
                         let command:AgentCommand=serde_json::from_str(&data)?;
+                        anyhow::ensure!(data.len() <= MAX_MESSAGE || matches!(&command, AgentCommand::Chat { command: ergent_protocol::ChatCommand::Turn {..} | ergent_protocol::ChatCommand::Steer {..}, .. }), "控制消息超过大小限制");
                         let reply=match command{
+                            AgentCommand::Chat{chat_id,command}=>chat_workers.dispatch(chat_id, command, chat_tx.clone()),
                             AgentCommand::Welcome=>{tracing::info!("Agent 已连接，机器 {}",config.machine_id);None}
                             AgentCommand::Create{operation_id,session_id,config}=>{
                                 let m=manager.clone();let result=tokio::task::spawn_blocking(move||m.create(&session_id,config)).await?;

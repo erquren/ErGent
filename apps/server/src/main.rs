@@ -1,4 +1,5 @@
 mod auth;
+mod chats;
 mod login_guard;
 mod oidc;
 mod origin;
@@ -157,7 +158,19 @@ struct Hub {
     viewers: HashMap<String, Viewer>,
     sessions: HashMap<String, SessionInfo>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ChatSupport {
+    None,
+    Basic,
+    Controls,
+    Inference,
+}
 struct AgentLink {
+    chat_support: ChatSupport,
+    model_requests: HashMap<
+        String,
+        tokio::sync::oneshot::Sender<Result<Vec<ergent_protocol::ChatModel>, String>>,
+    >,
     connection: String,
     owner: String,
     tx: mpsc::Sender<AgentCommand>,
@@ -350,7 +363,10 @@ async fn main() -> anyhow::Result<()> {
                 login_policy,
                 connections: Connections::default(),
             };
+            let listener = tokio::net::TcpListener::bind(listen).await?;
+            chats::disconnect(&app.db, None).await?;
             let api = Router::new()
+                .merge(chats::router())
                 .route("/auth/csrf", get(auth::get_csrf))
                 .route("/auth/login", post(auth::login))
                 .route("/auth/setup", get(setup::status).post(setup::create))
@@ -400,7 +416,6 @@ async fn main() -> anyhow::Result<()> {
                 ))
                 .with_state(app);
             let shutdown = shutdown_signal();
-            let listener = tokio::net::TcpListener::bind(listen).await?;
             if !web.join("index.html").is_file() {
                 tracing::warn!(web = %web.display(), "未找到网页 index.html；部署包请用 start-server.sh 或 --web ./web / Missing web index.html; use start-server.sh or --web ./web");
             }

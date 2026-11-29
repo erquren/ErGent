@@ -5,6 +5,9 @@
     BlinkMacSystemFont,
     "Segoe UI",
     "PingFang SC",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "Noto Sans SC",
     sans-serif;
   color: #202a31;
   background: #f7f8fa;
@@ -1706,7 +1709,7 @@ button:hover {
   color: var(--muted) !important;
 }
 
-/* Original ErGent artwork; the wordmark raster preserves the supplied font rendering. */
+/* The logo and wordmark are independent so each can retain its optical size. */
 .brand {
   gap: 2px;
 }

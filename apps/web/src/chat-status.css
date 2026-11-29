@@ -1,0 +1,35 @@
+.chat-status-dialog {
+  max-height: calc(var(--viewport-height, 100dvh) - 24px);
+  overflow-y: auto;
+}
+.chat-status-dialog dl {
+  margin: 0;
+}
+.chat-status-dialog dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  align-items: baseline;
+  gap: 14px;
+  padding-block: 11px;
+  border-bottom: 1px solid var(--glass-line);
+}
+.chat-status-dialog dl > div:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.chat-status-dialog dt {
+  color: var(--secondary);
+}
+.chat-status-dialog dd {
+  margin: 0;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+.chat-status-dialog dd .dot {
+  display: inline-block;
+  margin-inline-end: 6px;
+  vertical-align: middle;
+}
+.chat-status-dialog code {
+  font-size: 0.95em;
+}
