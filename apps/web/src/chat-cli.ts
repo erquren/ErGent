@@ -15,6 +15,11 @@ export function useCliData<T>(path?: string, scope = "") {
     error?: string;
   }>();
   const cached = useRef<{ path: string; scope: string; data: T } | null>(null);
+  const pending = useRef<{
+    path: string;
+    scope: string;
+    request: Promise<T>;
+  } | null>(null);
   useEffect(() => {
     if (!path) return;
     if (cached.current?.path === path && cached.current.scope === scope) {
@@ -23,13 +28,21 @@ export function useCliData<T>(path?: string, scope = "") {
     }
     let current = true;
     setResult(undefined);
-    api<T>(path).then(
+    const task =
+      pending.current?.path === path && pending.current.scope === scope
+        ? pending.current
+        : { path, scope, request: api<T>(path) };
+    pending.current = task;
+    task.request.then(
       (data) => {
-        if (!current) return;
-        cached.current = { path, scope, data };
-        setResult(cached.current);
+        if (pending.current === task) {
+          pending.current = null;
+          cached.current = { path, scope, data };
+        }
+        if (current) setResult({ path, scope, data });
       },
       (error: Error) => {
+        if (pending.current === task) pending.current = null;
         if (current) setResult({ path, scope, error: error.message });
       },
     );

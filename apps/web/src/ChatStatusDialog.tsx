@@ -80,6 +80,9 @@ export function ChatStatusDialog({
           <X size={18} />
         </button>
       </header>
+      {info === "usage" && (chat.provider ?? "codex") === "codex" && (
+        <p><a href="https://chatgpt.com/codex/settings/usage" target="_blank" rel="noreferrer">{t("打开 Codex 用量和计费设置")}</a></p>
+      )}
       <dl>
         {info === "status" && (
           <>

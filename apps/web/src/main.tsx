@@ -1249,8 +1249,22 @@ function App() {
                 )
                   firstMessages.current.delete(activeChat.id);
               }}
+              renderTerminal={(session) => (
+                <TerminalView
+                  session={sessions.find((s) => s.id === session.id) ?? session}
+                  socket={machine?.online ? socket : null}
+                  theme={palette}
+                  hideGreenBackground={hideGreenBackground}
+                />
+              )}
+              onOpenChat={(child) => {
+                addChat(child);
+                selectWorkspace(`chat/${child.id}`);
+              }}
               onUpdate={(updated) => {
                 addChat(updated);
+                if (updated.archived && updated.id === activeChat.id)
+                  selectWorkspace(null);
                 rememberChatSettings(
                   user,
                   updated.machineId,
@@ -2059,4 +2073,21 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+const SharedChat = lazy(() => import("./SharedChat"));
+function Root() {
+  const [hash, setHash] = useState(location.hash);
+  useEffect(() => {
+    const update = () => setHash(location.hash);
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  const token = /^#\/shared\/([a-f0-9]{32})$/.exec(hash)?.[1];
+  return token ? (
+    <Suspense>
+      <SharedChat token={token} />
+    </Suspense>
+  ) : (
+    <App />
+  );
+}
+createRoot(document.getElementById("root")!).render(<Root />);

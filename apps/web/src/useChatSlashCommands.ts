@@ -3,7 +3,11 @@ import { t } from "./i18n";
 import { useCliData, type CliCommand } from "./chat-cli";
 import { providerNames, usesAppServer, type ChatSummary } from "./chats";
 
-export type SlashEntry = CliCommand & { label?: string; run?: () => void };
+export type SlashEntry = CliCommand & {
+  label?: string;
+  disabledReason?: string;
+  run?: () => void;
+};
 
 export function useChatSlashCommands(
   text: string,
@@ -12,6 +16,7 @@ export function useChatSlashCommands(
   online: boolean,
   controls: SlashEntry[],
   sendNative: (message: string) => void,
+  openNative: (draft: string) => void,
 ) {
   const id = useId();
   const [index, setIndex] = useState(0);
@@ -24,14 +29,14 @@ export function useChatSlashCommands(
   const native = !usesAppServer(provider);
   const match = native
     ? /^\/([^\s/]*)(?:[ \t]+([^\r\n]*))?$/u.exec(text)
-    : /^\/([\p{L}\p{N}-]*)(?:[ \t]+([^\r\n]*))?$/u.exec(text);
+    : /^\/([\p{L}\p{N}:._-]*)(?:[ \t]+([^\r\n]*))?$/u.exec(text);
   const token = match?.[1].toLowerCase() ?? "";
   const name = "/" + token;
   const hasArgs = !!match?.[2]?.trim();
   const browsing = !dismissed && !!match;
   const available = chat.canSend;
   const remote = useCliData<{ commands: CliCommand[] }>(
-    native &&
+    (native || chat.cliActions) &&
       available &&
       online &&
       chat.cliCommands &&
@@ -41,9 +46,35 @@ export function useChatSlashCommands(
       : undefined,
     JSON.stringify([provider, chat.cliThreadId, chat.providerMode]),
   );
+  const picker = useCliData<{ commands: CliCommand[] }>(
+    native &&
+      chat.cliActions &&
+      online &&
+      available &&
+      browsing &&
+      match[2] === undefined
+      ? "/chats/" + chat.id + "/cli/picker"
+      : undefined,
+    provider,
+  );
+  const reported = remote?.data?.commands ?? [];
+  const extra = (picker?.data?.commands ?? []).filter(
+    (command) => !reported.some((entry) => entry.name === command.name),
+  );
+  const inTerminal = (command: CliCommand) => ({
+    ...command,
+    run: () => openNative(command.name),
+  });
   const catalog: SlashEntry[] = native
-    ? (remote?.data?.commands ?? [])
-    : controls;
+    ? [...reported, ...extra.map(inTerminal)]
+    : [
+        ...controls,
+        ...reported
+          .filter(
+            (command) => !controls.some((local) => local.name === command.name),
+          )
+          .map(inTerminal),
+      ];
   const exact = catalog.find((entry) => entry.name.toLowerCase() === name);
   // A space completes a native command. Keep its arguments in the normal
   // composer and send the complete text through the provider's prompt protocol.
@@ -71,8 +102,8 @@ export function useChatSlashCommands(
   }
   function choose(command: string) {
     const entry = entries.find((candidate) => candidate.name === command);
-    if (!entry) return;
-    if (native) {
+    if (!entry || entry.disabledReason) return;
+    if (native && !entry.run) {
       if (entry.argumentHint) change(command + " ");
       else sendNative(command);
       return;
@@ -148,6 +179,16 @@ export function useChatSlashCommands(
     setFocused,
     setComposing,
     dismiss: () => setDismissed(true),
+    nativeStatus:
+      chat.cliActions && available && online
+        ? remote?.error
+          ? t(remote.error)
+          : remote?.data
+            ? t("CLI 返回 {count} 项", {
+                count: reported.length + extra.length,
+              })
+            : t("正在读取 CLI 菜单…")
+        : undefined,
     emptyMessage: entries.length ? undefined : emptyMessage(),
   };
 }

@@ -257,6 +257,9 @@ async fn connect(
     request
         .headers_mut()
         .insert("x-ergent-chat-cli", "1".parse()?);
+    request
+        .headers_mut()
+        .insert("x-ergent-cli-actions", "1".parse()?);
     let ws_config = WebSocketConfig::default()
         .max_message_size(Some(MAX_CHAT_COMMAND))
         .max_frame_size(Some(MAX_CHAT_COMMAND));
@@ -314,6 +317,18 @@ async fn connect(
                         let command:AgentCommand=serde_json::from_str(&data)?;
                         anyhow::ensure!(data.len() <= MAX_MESSAGE || matches!(&command, AgentCommand::Chat { command: ergent_protocol::ChatCommand::Turn {..} | ergent_protocol::ChatCommand::Steer {..}, .. }), "控制消息超过大小限制");
                         let reply=match command{
+                            AgentCommand::Chat{chat_id, command:ergent_protocol::ChatCommand::OpenCli{provider,cwd,thread_id,draft,session_id}}=>{
+                                let terminal=manager.clone();
+                                let result=tokio::task::spawn_blocking(move||terminal.open_cli(&session_id,provider,&cwd,&thread_id,&draft)).await?;
+                                let event=match result {
+                                    Ok(session)=>{
+                                        send_event(&mut ws,&AgentEvent::Session{session:session.clone()},&mut transfer_id).await?;
+                                        ergent_protocol::ChatEvent::CliData{data:ergent_protocol::CliData::Terminal(session)}
+                                    }
+                                    Err(err)=>ergent_protocol::ChatEvent::Failed{message:err.to_string()}
+                                };
+                                Some(AgentEvent::Chat{chat_id,event})
+                            }
                             AgentCommand::Chat{chat_id,command}=>chat_workers.dispatch(chat_id, command, chat_tx.clone()),
                             AgentCommand::Welcome=>{tracing::info!("Agent 已连接，机器 {}",config.machine_id);None}
                             AgentCommand::Create{operation_id,session_id,config}=>{

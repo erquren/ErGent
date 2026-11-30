@@ -13,7 +13,13 @@ pub(super) async fn commands(
     match provider {
         ChatProvider::Claude => claude::commands(cwd).await,
         ChatProvider::Antigravity => acp::commands(cwd, thread).await,
-        _ => bail!("此工具未提供命令目录"),
+        ChatProvider::Codex | ChatProvider::Ercode => {
+            let cwd = cwd.to_owned();
+            tokio::task::spawn_blocking(move || {
+                ergent_terminal::TerminalManager::cli_menu(provider, &cwd)
+            })
+            .await?
+        }
     }
 }
 

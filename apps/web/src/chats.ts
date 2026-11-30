@@ -85,6 +85,7 @@ export interface ChatQuestion {
 
 export interface ChatSummary {
   cliCommands?: boolean;
+  cliActions?: boolean;
   cliThreadId?: string | null;
   contextTokens?: number | null;
   contextWindow?: number | null;

@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS chat_shares (
+    chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    token TEXT NOT NULL UNIQUE,
+    snapshot TEXT NOT NULL
+);

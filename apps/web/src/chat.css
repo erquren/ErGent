@@ -228,7 +228,8 @@
   font-size: 11px;
   color: var(--secondary);
 }
-.chat-markdown :where(h1, h2, h3, h4, h5, h6, p, ol, ul, blockquote, figure, hr) {
+.chat-markdown
+  :where(h1, h2, h3, h4, h5, h6, p, ol, ul, blockquote, figure, hr) {
   margin: 0;
 }
 .chat-markdown > * + *,
@@ -284,7 +285,11 @@
   padding: 0.1em 0.32em;
   border-radius: 4px;
   background: var(--chat-recess);
-  font: 0.9em ui-monospace, SFMono-Regular, Consolas, monospace;
+  font:
+    0.9em ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
 }
 .chat-table {
   max-width: 100%;
@@ -342,7 +347,9 @@
   padding: 3px 7px;
   border: 0;
   background: transparent;
-  font: 12px/1.4 system-ui, sans-serif;
+  font:
+    12px/1.4 system-ui,
+    sans-serif;
   text-transform: none;
 }
 .chat-code pre {
@@ -619,7 +626,7 @@
   inset-inline-start: 0;
   bottom: calc(100% + 8px);
   width: min(100%, 28rem);
-  max-height: min(24rem, calc(var(--viewport-height, 100dvh) - 100% - 64px));
+  max-height: min(27rem, calc(var(--viewport-height, 100dvh) - 100% - 64px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1058,4 +1065,79 @@ dialog.modal:has(.chat-settings-fields) {
   .chat-choice:has(:checked) {
     border-color: Highlight;
   }
+}
+
+.chat-slash-option[aria-disabled="true"] {
+  color: var(--secondary);
+}
+.chat-action-dialog label,
+.chat-action-dialog footer {
+  display: flex;
+  gap: 10px;
+}
+.chat-action-dialog label {
+  flex-direction: column;
+  margin-block: 16px;
+}
+.chat-action-dialog :is(textarea, select) {
+  width: 100%;
+  font: inherit;
+  color: var(--text);
+  background: var(--glass-solid);
+  border: 1px solid var(--glass-line);
+  border-radius: 8px;
+  padding: 8px;
+}
+.chat-action-dialog footer {
+  justify-content: flex-end;
+  align-items: center;
+}
+.chat-side-dialog {
+  width: min(640px, 96vw);
+  max-width: 96vw;
+  height: min(780px, 92dvh);
+  margin-inline-end: 2vw;
+}
+.chat-side-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.chat-side-dialog .chat-page {
+  padding: 12px 0 0;
+}
+.shared-chat {
+  height: 100dvh;
+  overflow-y: auto;
+  padding: 32px max(18px, calc((100vw - 760px) / 2));
+  color: var(--text);
+}
+.shared-chat article {
+  padding-block: 16px;
+  border-top: 1px solid var(--glass-line);
+}
+.shared-chat article p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-slash-heading small {
+  margin-inline-start: auto;
+  font-size: 11px;
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.native-cli-dialog {
+  width: min(900px, 96vw);
+  max-width: 96vw;
+  height: min(720px, 92dvh);
+}
+.native-cli-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.native-cli-dialog > p {
+  color: var(--secondary);
+  font-size: 13px;
 }

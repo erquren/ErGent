@@ -261,6 +261,43 @@ async fn sync(
     Ok(ChatEvent::Ready { thread_id: thread })
 }
 
+pub(super) async fn fork(
+    provider: ChatProvider,
+    source: &str,
+    cwd: &str,
+    new_cwd: Option<&str>,
+    out: &Output,
+) -> Result<ChatEvent> {
+    let (_child, mut rpc) = initialized(provider, cwd, true).await?;
+    if !source.is_empty() {
+        check_resume(&mut rpc, source).await?;
+    }
+    if let Some(path) = new_cwd {
+        let git = Command::new("git")
+            .current_dir(cwd)
+            .kill_on_drop(true)
+            .args(["worktree", "add", "--detach", "--", path, "HEAD"])
+            .output()
+            .await?;
+        ensure!(
+            git.status.success(),
+            "Git worktree: {}",
+            short(&String::from_utf8_lossy(&git.stderr), 800)
+        );
+    }
+    if source.is_empty() {
+        return Ok(ChatEvent::Ready {
+            thread_id: String::new(),
+        });
+    }
+    let result = rpc.setup_call(8, "thread/fork", json!({"threadId":source,"cwd":new_cwd.unwrap_or(cwd),"excludeTurns":true,"deferGoalContinuation":true})).await?;
+    let child = result["thread"]["id"]
+        .as_str()
+        .context("Codex 分支缺少 thread ID")?;
+    ensure!(child != source, "Codex 未返回独立分支");
+    sync(&mut rpc, child.into(), "", out).await
+}
+
 pub(super) async fn run(command: ChatCommand, out: &Output) -> Result<ChatEvent> {
     let cwd = std::env::current_dir()?;
     let provider = match &command {

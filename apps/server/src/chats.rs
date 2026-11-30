@@ -21,6 +21,7 @@ type Reply = Result<Json<Value>, ApiError>;
 const PAGE_SIZE: i64 = 96;
 const OWNED_CHAT: &str = "SELECT c.* FROM chats c JOIN machines m ON m.id=c.machine_id
                           WHERE c.id=? AND m.owner_id=? AND m.revoked=0";
+mod actions;
 mod controls;
 mod library;
 pub(crate) use controls::lookup_response;
@@ -39,6 +40,16 @@ pub fn router() -> Router<App> {
         )
         .route("/chats/{id}", get(history).patch(update))
         .route("/chats/{id}/cli/{query}", get(cli_data))
+        .route("/chats/{id}/native-cli", post(actions::open_cli))
+        .route("/chats/{id}/fork", post(actions::fork))
+        .route("/chats/{id}/feedback", post(actions::feedback))
+        .route(
+            "/chats/{id}/share",
+            get(actions::share_info)
+                .post(actions::share)
+                .delete(actions::unshare),
+        )
+        .route("/shared-chats/{token}", get(actions::snapshot))
         .route("/chats/{id}/images/{image}", get(image))
         .route("/chats/{id}/files/{file}", get(file))
         .route(
@@ -75,6 +86,7 @@ fn summary(row: &SqliteRow, support: ChatSupport) -> Value {
     json!({
         "provider":provider,"providerMode":row.get::<Option<&str>,_>("provider_mode"),
         "permissionControls":support >= ChatSupport::Permissions,
+        "cliActions":support >= ChatSupport::CliActions,
         "cliCommands":support >= ChatSupport::Cli,
         "cliThreadId":row.get::<Option<&str>,_>("thread_id").filter(|s| !s.is_empty()),
         "contextTokens":row.get::<Option<i64>,_>("context_tokens"),
@@ -439,6 +451,7 @@ async fn image(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Turn {
+    action: Option<ergent_protocol::CodexTurnAction>,
     request_id: String,
     text: String,
     #[serde(default)]
@@ -487,6 +500,13 @@ async fn submit(app: App, id: String, request: Request, steer: bool) -> Reply {
     if let Some(turn_id) = &input.expected_turn_id {
         hasher.update(b"steer");
         hasher.update(turn_id.as_bytes());
+    }
+    if let Some(action) = input.action {
+        if steer || !input.images.is_empty() || !input.files.is_empty() {
+            return Err(invalid("此命令须单独执行"));
+        }
+        hasher.update(b"codex-action");
+        hasher.update(json!(action).to_string());
     }
     let digest = format!("{:x}", hasher.finalize());
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -549,6 +569,15 @@ async fn submit(app: App, id: String, request: Request, steer: bool) -> Reply {
     if native {
         required = required.max(ChatSupport::Library);
     }
+    if let Some(action) = input.action {
+        if provider != ChatProvider::Codex {
+            return Err(invalid("此命令仅适用于 Codex"));
+        }
+        if matches!(action, ergent_protocol::CodexTurnAction::Compact) && thread_id.is_empty() {
+            return Err(conflict("发送第一条消息后即可压缩上下文"));
+        }
+        required = ChatSupport::CliActions;
+    }
     if steer || !input.files.is_empty() {
         required = required.max(ChatSupport::Controls);
     }
@@ -604,6 +633,7 @@ async fn submit(app: App, id: String, request: Request, steer: bool) -> Reply {
         .execute(&mut *tx)
         .await?;
         ChatCommand::Turn {
+            action: input.action,
             provider,
             native,
             report_usage: provider.uses_app_server() && support >= ChatSupport::Cli,

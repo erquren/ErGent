@@ -13,6 +13,8 @@ import {
   Terminal,
 } from "lucide-react";
 import { api } from "./api";
+import type { ReactNode } from "react";
+import type { SessionInfo } from "../../../packages/protocol-ts";
 import { randomId } from "./browser";
 import { t } from "./i18n";
 import {
@@ -33,6 +35,8 @@ import {
   ChatComposerSettingsDialog,
 } from "./ChatComposerToolbar";
 import { ChatSlashMenu } from "./ChatSlashMenu";
+import { ChatActionDialog, type DialogAction } from "./ChatActionDialog";
+import { ModalDialog } from "./ModalDialog";
 import { ChatStatusDialog } from "./ChatStatusDialog";
 import { useChatSlashCommands, type SlashEntry } from "./useChatSlashCommands";
 import { ChatQuestions } from "./ChatQuestions";
@@ -100,6 +104,9 @@ export default function ChatView({
   onSnapshot,
   onNewChat,
   onResumeChat,
+  onOpenChat,
+  inSideChat = false,
+  renderTerminal,
   initialDraft,
   onDraftChange,
   onDraftSent,
@@ -115,6 +122,9 @@ export default function ChatView({
     createKey: string,
   ) => void;
   onResumeChat?: (provider: "codex" | "ercode") => void;
+  onOpenChat?: (child: ChatSummary) => void;
+  inSideChat?: boolean;
+  renderTerminal?: (session: SessionInfo) => ReactNode;
   initialDraft?: InitialChatDraft;
   onDraftChange?: (draft: InitialChatDraft) => void;
   onDraftSent?: (requestId: string) => void;
@@ -135,6 +145,9 @@ export default function ChatView({
   const [info, setInfo] = useState<
     "status" | "mcp" | "usage" | "skills" | null
   >(null);
+  const [dialogAction, setDialogAction] = useState<DialogAction | null>(null);
+  const [terminal, setTerminal] = useState<SessionInfo | null>(null);
+  const [sideChat, setSideChat] = useState<ChatSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const lock = useRef(false);
@@ -295,14 +308,22 @@ export default function ChatView({
     label: string,
     description: string,
     run: () => void,
+    disabledReason?: string,
   ) {
-    controls.push({ name, label: t(label), description, run });
+    controls.push({ name, label: t(label), description, run, disabledReason });
   }
   if (appServer) {
     if (chat.cliCommands && online) {
       addCommand("/mcp", "MCP", t("显示 MCP 服务器状态"), () => setInfo("mcp"));
-      addCommand("/usage", "用量", t("查看账号用量和速率限制"), () =>
-        setInfo("usage"),
+      addCommand(
+        "/usage",
+        provider === "codex" ? "使用情况和计费" : "用量",
+        t(
+          provider === "codex"
+            ? "查看用量和账单设置"
+            : "查看账号用量和速率限制",
+        ),
+        () => setInfo("usage"),
       );
       addCommand("/skills", "技能", t("浏览当前目录可用的技能"), () =>
         setInfo("skills"),
@@ -333,6 +354,100 @@ export default function ChatView({
         () => openSettings("permissions"),
       );
     }
+    if (provider === "codex") {
+      const unavailable = !online
+        ? t("设备离线")
+        : !chat.cliActions
+          ? t("更新设备 Agent 后可使用此命令")
+          : undefined;
+      const whenIdle =
+        unavailable ??
+        (!chat.canSend || busy || !loaded ? t("会话就绪后可用") : undefined);
+      function startAction(action: "review" | "init" | "compact") {
+        void mutate("turn", {
+          requestId: randomId(),
+          text: "/" + action,
+          action,
+        });
+      }
+      addCommand(
+        "/review",
+        "代码审查",
+        t("审查当前工作区未提交的更改"),
+        () => startAction("review"),
+        whenIdle,
+      );
+      if (!inSideChat)
+        addCommand(
+          "/side",
+          "侧边",
+          t("发起侧边聊天"),
+          () => setDialogAction("side"),
+          whenIdle,
+        );
+      addCommand("/share", "分享聊天", t("创建此聊天快照的链接"), () =>
+        setDialogAction("share"),
+      );
+      addCommand(
+        "/fork",
+        "创建聊天分支",
+        t("在当前或新工作树中创建分支"),
+        () => setDialogAction("fork"),
+        whenIdle,
+      );
+      addCommand(
+        "/init",
+        "初始化",
+        t("创建或更新项目的 AGENTS.md 文件"),
+        () => startAction("init"),
+        whenIdle,
+      );
+      const percent =
+        chat.contextTokens != null && chat.contextWindow
+          ? Math.round((100 * chat.contextTokens) / chat.contextWindow)
+          : null;
+      addCommand(
+        "/compact",
+        "压缩",
+        percent === null
+          ? t("压缩此聊天的上下文")
+          : t("压缩此聊天的上下文（已使用 {percent}%）", { percent }),
+        () => startAction("compact"),
+        whenIdle ??
+          (!chat.cliThreadId ? t("发送第一条消息后即可压缩上下文") : undefined),
+      );
+      addCommand(
+        "/feedback",
+        "反馈",
+        t("发送有关此聊天的反馈"),
+        () => setDialogAction("feedback"),
+        unavailable,
+      );
+      addCommand(
+        "/archive",
+        "归档",
+        t("归档当前聊天"),
+        () => setDialogAction("archive"),
+        active || chat.status === "creating" ? t("会话就绪后可用") : undefined,
+      );
+      const order = [
+        "/mcp",
+        "/review",
+        "/usage",
+        "/fast",
+        "/side",
+        "/share",
+        "/fork",
+        "/init",
+        "/compact",
+        "/feedback",
+        "/archive",
+        "/skills",
+        "/model",
+        "/permissions",
+      ];
+      controls.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+    }
     addCommand("/status", "状态", t("查看会话 ID、模型和用量"), () =>
       setInfo("status"),
     );
@@ -351,6 +466,25 @@ export default function ChatView({
         () => onResumeChat(provider),
       );
   }
+  async function openNative(draft: string) {
+    if (!renderTerminal || lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      setTerminal(
+        await api<SessionInfo>(path + "/native-cli", "POST", {
+          requestId: randomId(),
+          draft,
+        }),
+      );
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
   const slash = useChatSlashCommands(
     text,
     (next) => {
@@ -361,6 +495,7 @@ export default function ChatView({
     online,
     controls,
     (message) => void send(message),
+    (draft) => void openNative(draft),
   );
   async function attach(incoming: File[]) {
     if (!incoming.length || lock.current || imageLock.current) return;
@@ -708,6 +843,15 @@ export default function ChatView({
             onChoose={slash.choose}
             onDismiss={slash.dismiss}
             emptyMessage={slash.emptyMessage}
+            nativeStatus={slash.nativeStatus}
+            onOpenNative={
+              chat.cliActions && chat.canSend && online
+                ? () => {
+                    slash.dismiss();
+                    void openNative("/");
+                  }
+                : undefined
+            }
           />
         )}
         <ChatDraftAttachments
@@ -834,6 +978,66 @@ export default function ChatView({
           }
         />
       </form>
+      {terminal && renderTerminal && (
+        <ModalDialog
+          className="modal native-cli-dialog"
+          labelledBy="native-cli-title"
+          onClose={() => setTerminal(null)}
+        >
+          <header className="modal-heading">
+            <h2 id="native-cli-title">{tool} CLI</h2>
+            <button onClick={() => setTerminal(null)}>{t("返回聊天")}</button>
+          </header>
+          <p>{t("在原生输入框按 Enter 执行。关闭面板后可在终端列表继续。")}</p>
+          {renderTerminal(terminal)}
+        </ModalDialog>
+      )}
+      {dialogAction && (
+        <ChatActionDialog
+          action={dialogAction}
+          chat={chat}
+          onClose={() => setDialogAction(null)}
+          onArchive={(archived) => {
+            setDialogAction(null);
+            onUpdate(archived);
+          }}
+          onChild={(child, side) => {
+            setDialogAction(null);
+            if (side) {
+              onUpdate(child);
+              setSideChat(child);
+            } else onOpenChat?.(child);
+          }}
+        />
+      )}
+      {sideChat && (
+        <ModalDialog
+          className="modal chat-side-dialog"
+          labelledBy="side-chat-title"
+          onClose={() => setSideChat(null)}
+        >
+          <header className="modal-heading">
+            <h2 id="side-chat-title">{t("侧边聊天")}</h2>
+            <button onClick={() => setSideChat(null)}>{t("返回主聊天")}</button>
+          </header>
+          <ChatView
+            key={sideChat.id}
+            initial={sideChat}
+            online={online}
+            inSideChat
+            renderTerminal={renderTerminal}
+            onSnapshot={onSnapshot}
+            onUpdate={(updated) => {
+              onUpdate(updated);
+              if (updated.archived) setSideChat(null);
+            }}
+            onOpenChat={(child) => {
+              setSideChat(null);
+              onOpenChat?.(child);
+            }}
+          />
+        </ModalDialog>
+      )}
       {info && (
         <ChatStatusDialog
           info={info}

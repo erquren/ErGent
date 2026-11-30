@@ -138,6 +138,9 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
         .execute(&mut *tx)
         .await?;
     }
+    sqlx::raw_sql(include_str!("../../../migrations/0013_chat_shares.sql"))
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(db)
 }

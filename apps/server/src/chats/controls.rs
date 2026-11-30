@@ -293,17 +293,25 @@ pub(super) async fn cli_data(
     let row = owned_chat(&mut *app.db.acquire().await?, &id, &user).await?;
     let provider = stored_provider(&row)?;
     let supported = match query {
-        ergent_protocol::CliQuery::Commands => !provider.uses_app_server(),
+        ergent_protocol::CliQuery::Commands => true,
+        ergent_protocol::CliQuery::Picker => !provider.uses_app_server(),
         _ => provider.uses_app_server(),
     };
     if !supported {
         return Err(invalid("此工具不支持该查询"));
     }
+    let required = if matches!(query, ergent_protocol::CliQuery::Picker)
+        || (provider.uses_app_server() && matches!(query, ergent_protocol::CliQuery::Commands))
+    {
+        ChatSupport::CliActions
+    } else {
+        ChatSupport::Cli
+    };
     let (event, _) = lookup(
         &app,
         row.get("machine_id"),
         &user,
-        ChatSupport::Cli,
+        required,
         "cli",
         ChatCommand::ReadCli {
             provider,

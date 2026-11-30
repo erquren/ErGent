@@ -1,5 +1,13 @@
 import { useLayoutEffect, useRef } from "react";
 import {
+  Archive,
+  ClipboardCheck,
+  FilePlus2,
+  GitFork,
+  MessageCirclePlus,
+  MessageSquareText,
+  Minimize2,
+  Share2,
   Activity,
   BookOpen,
   Box,
@@ -16,6 +24,14 @@ import { t } from "./i18n";
 import type { SlashEntry } from "./useChatSlashCommands";
 
 const icons = {
+  "/review": ClipboardCheck,
+  "/side": MessageCirclePlus,
+  "/share": Share2,
+  "/fork": GitFork,
+  "/init": FilePlus2,
+  "/compact": Minimize2,
+  "/feedback": MessageSquareText,
+  "/archive": Archive,
   "/mcp": Plug,
   "/usage": Gauge,
   "/skills": BookOpen,
@@ -35,6 +51,8 @@ export function ChatSlashMenu({
   onChoose,
   onDismiss,
   emptyMessage,
+  nativeStatus,
+  onOpenNative,
 }: {
   id: string;
   tool: string;
@@ -43,6 +61,8 @@ export function ChatSlashMenu({
   onChoose: (name: string) => void;
   onDismiss: () => void;
   emptyMessage?: string;
+  nativeStatus?: string;
+  onOpenNative?: () => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
   const activeOption = useRef<HTMLButtonElement>(null);
@@ -69,6 +89,19 @@ export function ChatSlashMenu({
     <div className="chat-slash-menu">
       <div className="chat-slash-heading">
         <span aria-hidden="true">{tool}</span>
+        {nativeStatus && <small role="status">{nativeStatus}</small>}
+        {onOpenNative && (
+          <button
+            type="button"
+            className="cli-launch"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onOpenNative}
+            title={t("打开原生 CLI 菜单")}
+            aria-label={t("打开原生 CLI 菜单")}
+          >
+            <Terminal size={16} />
+          </button>
+        )}
         <button
           type="button"
           aria-label={t("关闭命令菜单")}
@@ -94,6 +127,8 @@ export function ChatSlashMenu({
               type="button"
               role="option"
               className="chat-slash-option"
+              aria-disabled={!!entry.disabledReason}
+              title={entry.disabledReason ?? entry.description}
               aria-selected={index === activeIndex}
               ref={index === activeIndex ? activeOption : undefined}
               tabIndex={-1}
@@ -103,7 +138,7 @@ export function ChatSlashMenu({
               <Icon size={15} aria-hidden="true" />
               <strong>{entry.label ?? entry.name}</strong>
               <span>
-                {[entry.description, entry.argumentHint]
+                {[entry.disabledReason ?? entry.description, entry.argumentHint]
                   .filter(Boolean)
                   .join(" · ")}
               </span>

@@ -68,7 +68,9 @@ pub async fn agent_upgrade(
         ChatSupport::Basic
     } else if enabled("x-ergent-chat-inference") && enabled("x-ergent-codex-library") {
         if enabled("x-ergent-chat-providers") && enabled("x-ergent-chat-permissions") {
-            if enabled("x-ergent-chat-cli") {
+            if enabled("x-ergent-chat-cli") && enabled("x-ergent-cli-actions") {
+                ChatSupport::CliActions
+            } else if enabled("x-ergent-chat-cli") {
                 ChatSupport::Cli
             } else {
                 ChatSupport::Permissions

@@ -1099,6 +1099,7 @@ async function openChatForCommands(
   Object.assign(workspace.chat, {
     provider,
     cliCommands: true,
+    cliActions: true,
     cliThreadId: "native-thread-123",
     contextTokens: 1200,
     contextWindow: 64000,
@@ -1156,6 +1157,17 @@ async function openChatForCommands(
               description: "Review a change",
               argumentHint: "<branch>",
             },
+          ],
+        },
+      },
+    }),
+  );
+  await page.route("**/chat-1/cli/picker", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          commands: [
+            { name: "/native-only", description: "Open an interactive panel" },
           ],
         },
       },
@@ -1316,10 +1328,11 @@ for (const provider of ["claude", "antigravity"] as const) {
   }) => {
     const { input, menu, sent } = await openChatForCommands(page, provider);
     await input.fill("/");
-    await expect(menu.getByRole("option")).toHaveCount(2);
+    await expect(menu.getByRole("option")).toHaveCount(3);
     await expect(
-      menu.getByRole("option", { name: /\/resume/ }),
-    ).toHaveCount(0);
+      menu.getByRole("option", { name: /native-only/ }),
+    ).toBeVisible();
+    await expect(menu.getByRole("option", { name: /\/resume/ })).toHaveCount(0);
     await menu
       .getByRole("option", {
         name: "/project:review Review a change · <branch>",
@@ -1356,4 +1369,48 @@ test("ErCode displays its MCP data and resumes from the ErCode library", async (
     page.getByRole("dialog", { name: "本机 ErCode 项目" }),
   ).toBeVisible();
   expect(sent).toHaveLength(0);
+});
+
+test("Codex combines installed commands with chat actions without sending slash text to the model", async ({
+  page,
+}) => {
+  const { input, menu, sent } = await openChatForCommands(page);
+  await input.fill("/");
+  for (const label of [
+    "代码审查",
+    "侧边",
+    "分享聊天",
+    "创建聊天分支",
+    "初始化",
+    "压缩",
+    "反馈",
+    "归档",
+    "使用情况和计费",
+  ]) {
+    await expect(
+      menu.getByRole("option", { name: new RegExp(label) }).first(),
+    ).toBeAttached();
+  }
+  await input.fill("/project:");
+  await expect(menu.getByRole("option")).toContainText("/project:review");
+  await page.route("**/chat-1/native-cli", (route) =>
+    route.fulfill({
+      status: 409,
+      json: { error: { message: "测试终端离线" } },
+    }),
+  );
+  const opened = page.waitForRequest((req) =>
+    req.url().endsWith("/native-cli"),
+  );
+  await input.press("Enter");
+  expect((await opened).postDataJSON().draft).toBe("/project:review");
+  await input.fill("/feedback");
+  await input.press("Enter");
+  await expect(page.getByRole("button", { name: "发送反馈" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await input.fill("/review");
+  await input.press("Enter");
+  await expect
+    .poll(() => sent.at(-1))
+    .toMatchObject({ action: "review", text: "/review" });
 });

@@ -1058,3 +1058,72 @@ async fn chat_controls_preserve_acknowledgements_and_attachment_access() {
         id
     );
 }
+
+#[tokio::test]
+async fn fork_is_idempotent_and_shared_snapshots_are_revocable() {
+    let mut f = Fixture::new(ChatSupport::CliActions).await;
+    let created = read_json(f.post(
+        "/machines/device/chats",
+        &json!({"title":"Main","cwd":"/project"}),
+    ))
+    .await;
+    let id = created["data"]["id"].as_str().unwrap();
+    f.commands.recv().await.unwrap();
+    f.record(
+        id,
+        ChatEvent::Ready {
+            thread_id: "parent".into(),
+        },
+    )
+    .await;
+    let fork = format!("/chats/{id}/fork");
+    let request = json!({"requestId":Uuid::new_v4(),"side":false,"newWorktree":true});
+    let child = read_json(f.post(&fork, &request)).await;
+    assert!(child["data"]["cwd"]
+        .as_str()
+        .unwrap()
+        .starts_with("/project-worktree-"));
+    assert!(
+        matches!(f.commands.recv().await,Some(AgentCommand::Chat {command:ChatCommand::Fork{source,new_cwd:Some(_),..},..}) if source=="parent")
+    );
+    assert_eq!(
+        read_json(f.post(&fork, &request)).await["data"]["id"],
+        child["data"]["id"]
+    );
+    assert!(f.commands.try_recv().is_err());
+    let share = format!("/chats/{id}/share");
+    assert_eq!(
+        f.post(&share, &json!({})).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    for (kind, text) in [
+        ("user", "hello"),
+        ("activity", "private tool output"),
+        ("assistant_delta", "hello "),
+        ("assistant_delta", "world"),
+    ] {
+        sqlx::query("INSERT INTO chat_events(chat_id,kind,text) VALUES(?,?,?)")
+            .bind(id)
+            .bind(kind)
+            .bind(text)
+            .execute(&f.db)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        f.get(&share, "bob").send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let res = read_json(f.post(&share, &json!({}))).await;
+    let token = res["data"]["token"].as_str().unwrap();
+    let link = format!("{}/shared-chats/{token}", f.origin);
+    assert_eq!(
+        read_json(f.client.get(&link)).await["data"]["messages"],
+        json!([["user", "hello"], ["assistant", "hello world"]])
+    );
+    read_json(f.write(&share, &json!({}), reqwest::Method::DELETE)).await;
+    assert_eq!(
+        f.client.get(&link).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+}

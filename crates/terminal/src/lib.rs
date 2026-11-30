@@ -1,3 +1,4 @@
+mod cli_menu;
 mod query;
 mod recovery;
 mod screen;
@@ -184,7 +185,24 @@ impl TerminalManager {
             .map(|s| s.state.lock().info.clone())
             .collect()
     }
-    pub fn create(&self, id: &str, mut config: CreateTerminal) -> Result<SessionInfo> {
+    pub fn create(&self, id: &str, config: CreateTerminal) -> Result<SessionInfo> {
+        let shell = default_shell();
+        let command = CommandBuilder::new(&shell);
+        #[cfg(unix)]
+        let command = {
+            let mut command = command;
+            command.arg("-i");
+            command
+        };
+        self.spawn(id, config, shell, command)
+    }
+    fn spawn(
+        &self,
+        id: &str,
+        mut config: CreateTerminal,
+        shell: String,
+        mut command: CommandBuilder,
+    ) -> Result<SessionInfo> {
         config.validate().map_err(|e| anyhow!(e))?;
         config.title = config.title.trim().to_owned();
         let mut sessions = self.sessions.lock();
@@ -207,9 +225,7 @@ impl TerminalManager {
         if !Path::new(&config.cwd).is_absolute() || !Path::new(&config.cwd).is_dir() {
             bail!("工作目录必须是存在的绝对路径");
         }
-        let shell = default_shell();
         let pair = native_pty_system().openpty(size(config.cols, config.rows))?;
-        let mut command = CommandBuilder::new(&shell);
         command.cwd(&config.cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
@@ -222,8 +238,6 @@ impl TerminalManager {
                 command.env("ERGENT_AGENT_BIN", exe);
             }
         }
-        #[cfg(unix)]
-        command.arg("-i");
         let mut child = pair
             .slave
             .spawn_command(command)

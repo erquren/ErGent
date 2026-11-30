@@ -37,7 +37,15 @@ pub(super) async fn read(
     thread: &str,
     query: CliQuery,
 ) -> Result<ChatEvent> {
-    let data = if matches!(query, CliQuery::Commands) {
+    let data = if matches!(query, CliQuery::Picker) {
+        let cwd = cwd.to_owned();
+        CliData::Commands(
+            tokio::task::spawn_blocking(move || {
+                ergent_terminal::TerminalManager::cli_menu(provider, &cwd)
+            })
+            .await??,
+        )
+    } else if matches!(query, CliQuery::Commands) {
         CliData::Commands(providers::commands(provider, cwd, thread).await?)
     } else {
         let (_child, mut rpc) = initialized(provider, cwd, true).await?;
@@ -85,7 +93,7 @@ pub(super) async fn read(
                 }
                 CliData::Skills(skills)
             }
-            CliQuery::Commands => unreachable!(),
+            CliQuery::Commands | CliQuery::Picker => unreachable!(),
         }
     };
     ensure!(

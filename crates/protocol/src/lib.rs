@@ -366,6 +366,14 @@ pub enum ChatProvider {
     Claude,
 }
 
+pub fn valid_cli_draft(text: &str) -> bool {
+    text.starts_with('/')
+        && text.len() <= 256
+        && text[1..]
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+}
+
 impl ChatProvider {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -506,10 +514,19 @@ pub struct CodexEntry {
     pub cwd: String,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CodexTurnAction {
+    Review,
+    Compact,
+    Init,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CliQuery {
     Commands,
+    Picker,
     Mcp,
     Usage,
     Skills,
@@ -552,6 +569,8 @@ pub struct CliRateLimit {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CliData {
+    FeedbackSent,
+    Terminal(SessionInfo),
     Commands(Vec<CliCommand>),
     Skills(Vec<CliCommand>),
     Mcp(Vec<CliMcpServer>),
@@ -561,6 +580,25 @@ pub enum CliData {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum ChatCommand {
+    OpenCli {
+        provider: ChatProvider,
+        cwd: String,
+        thread_id: String,
+        draft: String,
+        session_id: String,
+    },
+    Fork {
+        provider: ChatProvider,
+        source: String,
+        cwd: String,
+        new_cwd: Option<String>,
+    },
+    Feedback {
+        provider: ChatProvider,
+        cwd: String,
+        thread_id: Option<String>,
+        reason: String,
+    },
     ReadCli {
         provider: ChatProvider,
         cwd: String,
@@ -590,6 +628,8 @@ pub enum ChatCommand {
         settings: Option<ChatSettings>,
     },
     Turn {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<CodexTurnAction>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         report_usage: bool,
         #[serde(default, skip_serializing_if = "ChatProvider::is_codex")]

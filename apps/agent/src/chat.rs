@@ -547,6 +547,32 @@ async fn run(
             providers::permissions(*provider, cwd).await
         };
     }
+    if let ChatCommand::Feedback {
+        provider,
+        cwd,
+        thread_id,
+        reason,
+    } = &command
+    {
+        let (_child, mut rpc) = initialized(*provider, cwd, true).await?;
+        rpc.setup_call(2, "feedback/upload", json!({"classification":"other","reason":reason,"threadId":thread_id,"includeLogs":false})).await?;
+        return Ok(ChatEvent::CliData {
+            data: ergent_protocol::CliData::FeedbackSent,
+        });
+    }
+    if let ChatCommand::Fork {
+        provider,
+        source,
+        cwd,
+        new_cwd,
+    } = &command
+    {
+        return library::fork(*provider, source, cwd, new_cwd.as_deref(), out).await;
+    }
+    let action = match &command {
+        ChatCommand::Turn { action, .. } => *action,
+        _ => None,
+    };
     let native = matches!(&command, ChatCommand::Turn { native: true, .. });
     let report_usage = matches!(
         &command,
@@ -567,6 +593,7 @@ async fn run(
             provider,
             native: _,
             report_usage: _,
+            action: _,
             cwd,
             thread_id,
             text,
@@ -577,7 +604,9 @@ async fn run(
             provider,
             cwd,
             thread_id,
-            Some(files::input(&out.chat_id, text, images, files).await?),
+            Some(files::input(&out.chat_id, if matches!(action, Some(ergent_protocol::CodexTurnAction::Init)) {
+                "Inspect this repository and its existing instructions. Create or update AGENTS.md at the project root with concise, project-specific guidance for contributors and coding agents, including verified build and test commands. Preserve existing relevant instructions. Limit edits to AGENTS.md.".into()
+            } else { text }, images, files).await?),
             settings,
         ),
         _ => bail!("无效的会话操作"),
@@ -674,9 +703,17 @@ async fn run(
         inference
             .apply_turn(&mut codex, &result, &mut turn_params)
             .await?;
-        codex
-            .write(json!({"id":3,"method":"turn/start","params":turn_params}))
-            .await?;
+        use ergent_protocol::CodexTurnAction;
+        let request = match action {
+            Some(CodexTurnAction::Review) => {
+                json!({"id":3,"method":"review/start","params":{"threadId":id,"target":{"type":"uncommittedChanges"},"delivery":"inline"}})
+            }
+            Some(CodexTurnAction::Compact) => {
+                json!({"id":2,"method":"thread/compact/start","params":{"threadId":id}})
+            }
+            _ => json!({"id":3,"method":"turn/start","params":turn_params}),
+        };
+        codex.write(request).await?;
         watch_turn(
             &mut codex,
             id,
@@ -985,7 +1022,7 @@ async fn watch_turn<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                                 .into();
                             started(out, thread, &turn_id, first_turn, interactive).await?;
                         }
-                    } else if msg["id"] == 4 {
+                    } else if msg["id"] == 4 || msg["id"] == 2 {
                         rpc_result(&msg)?;
                     } else if let Some(request_id) =
                         msg["id"].as_u64().and_then(|id| steers.remove(&id))
@@ -1066,6 +1103,17 @@ async fn watch_turn<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                                     out.assistant(delta).await?;
                                     sent_text = true;
                                 }
+                            }
+                        }
+                        Some("item/completed") if p["item"]["type"] == "exitedReviewMode" => {
+                            if let Some(review) =
+                                p["item"]["review"].as_str().filter(|s| !s.is_empty())
+                            {
+                                if sent_text {
+                                    out.assistant("\n\n").await?;
+                                }
+                                out.assistant(review).await?;
+                                sent_text = true;
                             }
                         }
                         Some("item/completed") if p["item"]["type"] == "agentMessage" => {
