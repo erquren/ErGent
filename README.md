@@ -10,7 +10,7 @@ ErGent 是一个浏览器里的个人开发工作台，用于集中访问多台�
 
 工作区按 **会话** 和 **终端** 分栏。手机和电脑都可以按设备新建 Codex 会话，选择模型、推理强度、速度和执行权限，发送文字、图片、PDF 等附件，在任务执行中追加要求，并直接回答问题或处理审批。使用这些会话功能需要更新网页、Server 和 Agent，并在设备上安装并登录支持 `app-server` 的 Codex CLI。[会话使用说明](docs/behavior.md#codex-图文会话)
 
-从当前源码构建的网页、Server 和 Agent 还支持在「新建会话」里选择 **Google Antigravity** 或 **Claude Code**。两者使用所选设备上的 CLI，可连续对话、发送附件、查看流式回复和处理工具审批。[设备准备与使用步骤](docs/behavior.md#google-antigravity-和-claude-code-会话)
+从 v2.1.0 起，可以在「新建会话」里选择 **Google Antigravity** 或 **Claude Code**。两者使用所选设备上的 CLI，可连续对话、发送附件、查看流式回复和处理工具审批。[设备准备与使用步骤](docs/behavior.md#google-antigravity-和-claude-code-会话)
 
 **ErCode** 可使用和 Codex 相同的网页会话控件。选择 ErCode 会读取该设备的 ErCode 模型列表，也可以从「本机 ErCode 项目」打开已有对话。[ErCode 配置说明](docs/behavior.md#ercode-会话)
 
@@ -18,9 +18,17 @@ ErGent 是一个浏览器里的个人开发工作台，用于集中访问多台�
 
 A personal development workspace in your browser, with native Agents exposing real shell terminals across your devices.
 
-**当前版本：v2.0.0** · [下载发布包](https://github.com/erquren/ErGent/releases/tag/v2.0.0) · [v2.0.0 源码](https://github.com/erquren/ErGent/tree/v2.0.0) · [Docker Hub](https://hub.docker.com/r/erquren/ergent)
+**当前版本：v2.1.0** · [下载发布包](https://github.com/erquren/ErGent/releases/tag/v2.1.0) · [v2.1.0 源码](https://github.com/erquren/ErGent/tree/v2.1.0) · [Docker Hub](https://hub.docker.com/r/erquren/ergent)
 
 原生包支持 Windows、Linux、macOS 的 x86_64 / ARM64；Docker 镜像支持 Linux amd64 / arm64，具体标签以实际发布结果为准。
+
+## v2.1.0 更新内容
+
+- 网页会话支持 Codex、ErCode、Claude Code 和 Google Antigravity。每个会话沿用所选设备上的 CLI、工作目录和权限设置。
+- 在聊天框输入 `/` 可查看当前工具提供的命令、说明和参数提示。可直接在聊天里打开原生终端，使用交互式命令。
+- Codex 会话新增代码审查、侧边聊天、分支、上下文压缩和可撤销的只读文字快照。助手回复支持 Markdown。
+
+从 v2.0.0 升级的步骤见[升级指南](docs/upgrade.md)。
 
 ## v2.0.0 更新内容
 
