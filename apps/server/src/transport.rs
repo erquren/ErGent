@@ -85,14 +85,30 @@ pub async fn agent_upgrade(
     } else {
         ChatSupport::Controls
     };
+    let idle_updates = enabled(ergent_protocol::update::CAPABILITY);
     let shutdown = app.connections.register()?;
-    Ok(ws
+    let mut response = ws
         .protocols([SUBPROTOCOL])
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| {
-            agent_socket(app, socket, machine, owner, chat_support, shutdown)
-        }))
+            agent_socket(
+                app,
+                socket,
+                machine,
+                owner,
+                chat_support,
+                idle_updates,
+                shutdown,
+            )
+        });
+    if idle_updates {
+        response.headers_mut().insert(
+            ergent_protocol::update::CAPABILITY,
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
+    Ok(response)
 }
 pub async fn browser_upgrade(
     State(app): State<App>,
@@ -146,6 +162,7 @@ async fn agent_socket(
     machine: String,
     owner: String,
     chat_support: ChatSupport,
+    idle_updates: bool,
     mut shutdown: watch::Receiver<bool>,
 ) {
     if *shutdown.borrow() {
@@ -162,6 +179,8 @@ async fn agent_socket(
         if let Some(old) = hub.agents.insert(
             machine.clone(),
             AgentLink {
+                idle_updates,
+                probe: None,
                 chat_support,
                 lookups: Default::default(),
                 connection: connection.clone(),
@@ -177,6 +196,7 @@ async fn agent_socket(
     let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
     let mut last = Instant::now();
     let mut epoch = None;
+    let mut updating = false;
     let mut inventory = InventoryAssembler::default();
     let mut inventory_started: Option<Instant> = None;
     loop {
@@ -215,6 +235,30 @@ async fn agent_socket(
                         event => { if inventory.in_progress() { break; } event }
                     };
                     match event {
+                        AgentEvent::ReadyForWork if idle_updates && epoch.is_some() && !updating => {
+                            if let Some(link) = app.hub.lock().await.agents.get_mut(&machine).filter(|l| l.connection == connection) {
+                                link.ready = true;
+                            }
+                            app.notify_inventory().await;
+                        }
+                        AgentEvent::RequestIdleUpdate if idle_updates && epoch.is_some() && !updating => {
+                            updating = crate::idle_update::grant(&app, &machine, &connection).await;
+                            if !updating && send(&mut socket, &AgentCommand::IdleUpdateDecision { granted: false }).await.is_err() {break;}
+                        }
+                        AgentEvent::IdleUpdateDeferred if updating => {
+                            if let Some(link) = app.hub.lock().await.agents.get_mut(&machine).filter(|l| l.connection == connection) {
+                                link.ready = true;
+                            }
+                            updating = false;
+                        }
+                        AgentEvent::IdleStatus { nonce, idle } if idle_updates => {
+                            if let Some(link) = app.hub.lock().await.agents.get_mut(&machine).filter(|l| l.connection == connection) {
+                                if link.probe.as_ref().is_some_and(|(expected, _)| *expected == nonce) {
+                                    if let Some((_, tx)) = link.probe.take() { let _ = tx.send(idle); }
+                                }
+                            }
+                        }
+                        AgentEvent::ReadyForWork | AgentEvent::RequestIdleUpdate | AgentEvent::IdleUpdateDeferred | AgentEvent::IdleStatus {..} => break,
                         AgentEvent::Chat { chat_id, event } => {
                             if chat_support == ChatSupport::None || epoch.is_none() {break;}
                             if chat_id.starts_with("models/") || chat_id.starts_with("codex/") || chat_id.starts_with("permissions/") || chat_id.starts_with("cli/") {
@@ -227,9 +271,11 @@ async fn agent_socket(
                             if reconcile(&app,&machine,&e,sessions,&connection).await.is_err() { break; }
                             if sqlx::query("UPDATE machines SET default_cwd=? WHERE id=? AND revoked=0").bind(default_cwd).bind(&machine).execute(&app.db).await.is_err() { break; }
                             epoch=Some(e);
-                            if let Some(a)=app.hub.lock().await.agents.get_mut(&machine) { if a.connection==connection { a.ready=true; } }
+                            if let Some(link) = app.hub.lock().await.agents.get_mut(&machine).filter(|l| l.connection == connection) {
+                                link.ready = !idle_updates;
+                            }
                             if send(&mut socket,&AgentCommand::Welcome).await.is_err() { break; }
-                            app.notify_inventory().await;
+                            if !idle_updates { app.notify_inventory().await; }
                         }
                         AgentEvent::Inventory { sessions } => {
                             let Some(e)=&epoch else { break }; if reconcile(&app,&machine,e,sessions,&connection).await.is_err() { break; } app.notify_inventory().await;

@@ -45,6 +45,8 @@ impl Fixture {
         hub.agents.insert(
             "device".into(),
             AgentLink {
+                idle_updates: true,
+                probe: None,
                 chat_support,
                 lookups: Default::default(),
                 connection: "link".into(),
@@ -109,6 +111,50 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.server.abort();
     }
+}
+
+#[tokio::test]
+async fn idle_update_excludes_admitted_requests_and_waiting_turns() {
+    let mut f = Fixture::new(ChatSupport::Cli).await;
+    let guard = f.app.connections.admission.read().await;
+    assert!(!crate::idle_update::grant(&f.app, "device", "link").await);
+    drop(guard);
+    let created = read_json(f.post(
+        "/machines/device/chats",
+        &json!({"title":"test","cwd":"/project"}),
+    ))
+    .await;
+    let id = created["data"]["id"].as_str().unwrap();
+    f.commands.recv().await.unwrap();
+    for status in ["creating", "running", "approval", "question"] {
+        sqlx::query("UPDATE chats SET status=? WHERE id=?")
+            .bind(status)
+            .bind(id)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        assert!(!crate::idle_update::jobs_idle(&f.app, None).await);
+        assert!(!crate::idle_update::grant(&f.app, "device", "link").await);
+    }
+    sqlx::query("UPDATE chats SET status='idle',connection_id=NULL WHERE id=?")
+        .bind(id)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    assert!(crate::idle_update::grant(&f.app, "device", "link").await);
+    assert!(matches!(
+        f.commands.recv().await,
+        Some(AgentCommand::IdleUpdateDecision { granted: true })
+    ));
+    let response = f
+        .post(
+            "/machines/device/chats",
+            &json!({"title":"late","cwd":"/project"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]

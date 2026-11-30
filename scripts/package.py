@@ -122,6 +122,7 @@ def main():
             subprocess.run([str(dest), '--help'], cwd=bundle, env=env, check=True, stdout=subprocess.DEVNULL)
         shutil.copytree(web, bundle / 'web')
         shutil.copy2(ROOT / 'scripts/release/README.md', bundle / 'README.md')
+        shutil.copy2(ROOT / 'scripts/release/auto_update.py', bundle / 'auto_update.py')
         launcher = 'start-server.cmd' if suffix else 'start-server.sh'
         shutil.copy2(ROOT / 'scripts/release' / launcher, bundle / launcher)
         if not suffix:
@@ -129,7 +130,7 @@ def main():
         commit = run(['git', 'rev-parse', 'HEAD'], env, True).strip()
         dirty = bool(run(['git', 'status', '--porcelain', '--untracked-files=normal'], env, True).strip())
         manifest = {'version': version, 'target': triple, 'platform': target,
-                    'commit': commit, 'dirty': dirty,
+                    'commit': commit, 'dirty': dirty, 'idleUpdateProtocol': 1,
                     'files': {p.relative_to(bundle).as_posix(): sha256(p)
                               for p in sorted(bundle.rglob('*')) if p.is_file()}}
         (bundle / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')

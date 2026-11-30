@@ -1,6 +1,7 @@
 //! Shared preview protocol. It is deliberately distinct from the planned v1 wire contract.
 mod chat_input;
 pub mod inventory;
+pub mod update;
 pub use chat_input::{decode_chat_attachments, decode_chat_input, validate_chat_input};
 use inventory::InventoryChunk;
 use serde::{Deserialize, Serialize};
@@ -743,6 +744,12 @@ pub enum ChatEvent {
 #[serde(tag = "type", content = "payload")]
 pub enum AgentCommand {
     Welcome,
+    ProbeIdle {
+        nonce: String,
+    },
+    IdleUpdateDecision {
+        granted: bool,
+    },
     Chat {
         chat_id: String,
         command: ChatCommand,
@@ -769,6 +776,13 @@ pub enum AgentCommand {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum AgentEvent {
+    ReadyForWork,
+    RequestIdleUpdate,
+    IdleUpdateDeferred,
+    IdleStatus {
+        nonce: String,
+        idle: bool,
+    },
     InventoryChunk(InventoryChunk),
     Chat {
         chat_id: String,

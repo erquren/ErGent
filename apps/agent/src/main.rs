@@ -52,7 +52,10 @@ enum Command {
         name: String,
     },
     /// 连接服务并运行 / Connect and run.
-    Run,
+    Run {
+        #[arg(long, hide = true)]
+        update_control: Option<PathBuf>,
+    },
     /// 检查运行环境 / Check runtime environment.
     Doctor,
     /// 启动 Codex 并接收完成通知 / Launch Codex with completion notifications.
@@ -176,7 +179,7 @@ async fn main() -> Result<()> {
                 std::env::current_dir()?.display()
             );
         }
-        Command::Run => {
+        Command::Run { update_control } => {
             let config: Config =
                 serde_json::from_slice(&std::fs::read(&cli.config).context("请先 enroll")?)?;
             server_url(&config.server)?;
@@ -188,8 +191,7 @@ async fn main() -> Result<()> {
                 .read(true)
                 .write(true)
                 .open(cli.config.with_extension("lock"))?;
-            lock.try_lock_exclusive()
-                .context("同一配置的 Agent 已在运行")?;
+            anyhow::ensure!(lock.try_lock_exclusive()?, "同一配置的 Agent 已在运行");
             let epoch = Uuid::new_v4().to_string();
             // One manager/epoch for the daemon lifetime, not for an individual network connection.
             let manager = Arc::new(TerminalManager::new(
@@ -198,12 +200,20 @@ async fn main() -> Result<()> {
             ));
             let event_listener = tool_events::listen(manager.clone()).await?;
             let close_limit = close_requests::limit();
+            let control = ergent_protocol::update::UpdateControl::new(update_control);
             let mut delay = 1;
             loop {
                 manager.reset_connections();
-                let connection = connect(&config, &tls, &epoch, &manager, &close_limit);
+                let connection = connect(&config, &tls, &epoch, &manager, &close_limit, &control);
                 tokio::select! {
-                    result=connection=>{if let Err(error)=result{tracing::warn!(%error,"连接中断，终端继续运行");}}
+                    result = connection => match result {
+                        Ok(()) => {
+                            control.mark("idle")?;
+                            break;
+                        }
+                        Err(error) if control.trial_starting() => return Err(error),
+                        Err(error) => tracing::warn!(%error,"连接中断，终端继续运行"),
+                    },
                     _=tokio::signal::ctrl_c()=>{tracing::info!("停止 Agent，关闭它创建的终端");break;}
                 }
                 let jitter = (Uuid::new_v4().as_u128() % 500) as u64;
@@ -221,6 +231,7 @@ async fn connect(
     epoch: &str,
     manager: &Arc<TerminalManager>,
     close_limit: &Arc<tokio::sync::Semaphore>,
+    control: &ergent_protocol::update::UpdateControl,
 ) -> Result<()> {
     let mut url = server_url(&config.server)?;
     url.set_scheme(if config.server.starts_with("https:") {
@@ -238,6 +249,9 @@ async fn connect(
     request
         .headers_mut()
         .insert("sec-websocket-protocol", SUBPROTOCOL.parse()?);
+    request
+        .headers_mut()
+        .insert(ergent_protocol::update::CAPABILITY, "1".parse()?);
     request.headers_mut().insert("x-ergent-chat", "1".parse()?);
     request
         .headers_mut()
@@ -281,6 +295,16 @@ async fn connect(
             == Some(SUBPROTOCOL),
         "协议不匹配"
     );
+    let compatible = response
+        .headers()
+        .get(ergent_protocol::update::CAPABILITY)
+        .is_some_and(|v| v == "1");
+    anyhow::ensure!(
+        compatible || !control.trial_starting(),
+        "Server 未确认空闲升级协议，候选 Agent 暂停接入"
+    );
+    let mut awaiting_update = false;
+    let mut welcomed = false;
     let mut events = manager.events();
     let hello = AgentEvent::Hello {
         epoch: epoch.into(),
@@ -307,6 +331,11 @@ async fn connect(
                 send_event(&mut ws, &event, &mut transfer_id).await?;
             }
             _=tick.tick()=>{
+                if compatible && welcomed && !awaiting_update && control.requested()
+                    && idle_for_update(manager, &mut chat_workers, &close_requests, &chat_events, &events) {
+                    send_event(&mut ws, &AgentEvent::RequestIdleUpdate, &mut transfer_id).await?;
+                    awaiting_update = true;
+                }
                 manager.expire_leases();if last.elapsed()>Duration::from_secs(45){bail!("服务端心跳超时");}
                 tokio::time::timeout(Duration::from_secs(10),ws.send(Message::Ping(vec![].into()))).await??;
             }
@@ -330,7 +359,24 @@ async fn connect(
                                 Some(AgentEvent::Chat{chat_id,event})
                             }
                             AgentCommand::Chat{chat_id,command}=>chat_workers.dispatch(chat_id, command, chat_tx.clone()),
-                            AgentCommand::Welcome=>{tracing::info!("Agent 已连接，机器 {}",config.machine_id);None}
+                            AgentCommand::ProbeIdle { nonce } => Some(AgentEvent::IdleStatus {
+                                nonce,
+                                idle: idle_for_update(manager, &mut chat_workers, &close_requests, &chat_events, &events),
+                            }),
+                            AgentCommand::IdleUpdateDecision{granted} => {
+                                if !awaiting_update { continue; }
+                                awaiting_update = false;
+                                if granted && control.requested() && idle_for_update(manager, &mut chat_workers, &close_requests, &chat_events, &events) {
+                                    return Ok(());
+                                }
+                                granted.then_some(AgentEvent::IdleUpdateDeferred)
+                            }
+                            AgentCommand::Welcome => {
+                                control.mark("ready")?;
+                                welcomed = true;
+                                tracing::info!("Agent 已连接，机器 {}", config.machine_id);
+                                compatible.then_some(AgentEvent::ReadyForWork)
+                            }
                             AgentCommand::Create{operation_id,session_id,config}=>{
                                 let m=manager.clone();let result=tokio::task::spawn_blocking(move||m.create(&session_id,config)).await?;
                                 Some(match result{Ok(session)=>AgentEvent::Operation{operation_id,session:Some(session),error:None},Err(e)=>AgentEvent::Operation{operation_id,session:None,error:Some(e.to_string())}})
@@ -355,6 +401,20 @@ async fn connect(
             }
         }
     }
+}
+
+fn idle_for_update<T: 'static>(
+    manager: &TerminalManager,
+    workers: &mut chat::ChatWorkers,
+    closing: &tokio::task::JoinSet<T>,
+    chat_events: &tokio::sync::mpsc::Receiver<AgentEvent>,
+    events: &tokio::sync::broadcast::Receiver<AgentEvent>,
+) -> bool {
+    workers.idle()
+        && closing.is_empty()
+        && chat_events.is_empty()
+        && manager.list().iter().all(|s| s.lifecycle == "exited")
+        && events.is_empty()
 }
 
 /// Serialize one whole inventory transfer before sending other events on this connection.

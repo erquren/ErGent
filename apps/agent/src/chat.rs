@@ -42,6 +42,11 @@ struct TurnControl {
 }
 
 impl ChatWorkers {
+    pub fn idle(&mut self) -> bool {
+        while self.tasks.try_join_next().is_some() {}
+        self.tasks.is_empty()
+    }
+
     pub fn dispatch(
         &mut self,
         chat_id: String,
@@ -1528,6 +1533,22 @@ mod tests {
             assert!(matches!(worker.await.unwrap(), ChatEvent::Interrupted));
         };
         timeout(Duration::from_secs(3), run).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn worker_waiting_for_input_blocks_idle_even_without_output() {
+        let mut workers = ChatWorkers::default();
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        workers.tasks.spawn(async move { answer.await.unwrap() });
+        assert!(!workers.idle());
+        reply.send(()).unwrap();
+        timeout(Duration::from_secs(2), async {
+            while !workers.idle() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

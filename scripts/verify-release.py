@@ -44,6 +44,10 @@ def verify(archive):
     suffix = '.exe' if extension == '.zip' else ''
     required = {'ergent-server' + suffix, 'ergent-client' + suffix, 'web/index.html', 'README.md',
                 'start-server.cmd' if suffix else 'start-server.sh'}
+    if 'idleUpdateProtocol' in manifest:
+        if manifest['idleUpdateProtocol'] != 1:
+            raise ValueError('Unsupported idle update protocol')
+        required.add('auto_update.py')
     if not required.issubset(contents):
         raise ValueError('Required runtime files missing')
     allowed = required - {'web/index.html'}

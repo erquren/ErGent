@@ -38,10 +38,12 @@ def make_archive(directory, platform, *, version='1.0.0', commit=COMMIT,
         'ergent-server' + suffix: b'fixture server\n',
         'ergent-client' + suffix: b'fixture agent\n',
         'web/index.html': b'<html>Fixture UI</html>\n',
+        'auto_update.py': b'# fixture',
         'README.md': b'Fixture readme\n',
         'start-server.cmd' if windows else 'start-server.sh': b'fixture launcher\n',
     }
     manifest = {
+        'idleUpdateProtocol': 1,
         'platform': platform,
         'target': 'wrong-target' if wrong_target else publisher.TARGETS[platform],
         'version': version,

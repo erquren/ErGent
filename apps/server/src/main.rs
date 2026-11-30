@@ -1,5 +1,6 @@
 mod auth;
 mod chats;
+mod idle_update;
 mod login_guard;
 mod oidc;
 mod origin;
@@ -73,6 +74,8 @@ enum Command {
         after_help = "部署包推荐 / Package: ./start-server.sh --tls-mode proxy --origin https://example.com\n本机开发 / Local: ./start-server.sh --tls-mode dev-http\n--origin 不启用 TLS / does not enable TLS. direct needs --tls-cert + --tls-key; proxy requires an HTTPS reverse proxy.\n首次设置 / First setup: exact HTTPS or loopback HTTP (SSH). admin-create only replaces setup; log in over HTTPS/SSH."
     )]
     Run {
+        #[arg(long, hide = true)]
+        update_control: Option<PathBuf>,
         #[command(flatten)]
         login_policy: login_guard::Policy,
         #[arg(long, env = "ERGENT_LISTEN", default_value = "127.0.0.1:7777")]
@@ -125,11 +128,15 @@ pub struct App {
 #[derive(Clone)]
 struct Connections {
     shutdown: watch::Sender<bool>,
+    admission: Arc<tokio::sync::RwLock<()>>,
 }
 impl Default for Connections {
     fn default() -> Self {
         let (shutdown, _) = watch::channel(false);
-        Self { shutdown }
+        Self {
+            shutdown,
+            admission: Default::default(),
+        }
     }
 }
 impl Connections {
@@ -171,6 +178,8 @@ enum ChatSupport {
     CliActions,
 }
 struct AgentLink {
+    idle_updates: bool,
+    probe: Option<(String, tokio::sync::oneshot::Sender<bool>)>,
     chat_support: ChatSupport,
     lookups: HashMap<String, tokio::sync::oneshot::Sender<ergent_protocol::ChatEvent>>,
     connection: String,
@@ -280,22 +289,23 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let cli = Cli::parse();
-    let db = storage::open(&cli.database).await?;
+    let database = || storage::open(&cli.database);
     match cli.command {
-        Command::SetupCode => setup::console_code(&db, true).await?,
+        Command::SetupCode => setup::console_code(&database().await?, true).await?,
         Command::AdminCreate { username } => {
             let password = ergent_cli_input::read_admin_password()?;
-            auth::create_admin(&db, &username, &password).await?;
+            auth::create_admin(&database().await?, &username, &password).await?;
             println!("管理员已创建：{username}");
         }
         Command::LoginUnblock { ip, actor, reason } => {
-            let audit_id = login_guard::unblock(&db, ip, &actor, &reason).await?;
+            let audit_id = login_guard::unblock(&database().await?, ip, &actor, &reason).await?;
             println!(
                 "登录限制已清除：{}；审计记录：{audit_id}",
                 login_guard::normalize(ip)
             );
         }
         Command::Run {
+            update_control,
             login_policy,
             listen,
             origin,
@@ -338,6 +348,10 @@ async fn main() -> anyhow::Result<()> {
                 );
                 allowed_origins.push(extra);
             }
+            // Reserve both the endpoint and the database before migrations or recovery writes.
+            let listener = tokio::net::TcpListener::bind(listen).await?;
+            let _instance = lock_database(&cli.database)?;
+            let db = database().await?;
             setup::console_code(&db, false).await?;
             let mut hub = Hub::default();
             for row in sqlx::query("SELECT data FROM terminal_sessions")
@@ -365,7 +379,6 @@ async fn main() -> anyhow::Result<()> {
                 login_policy,
                 connections: Connections::default(),
             };
-            let listener = tokio::net::TcpListener::bind(listen).await?;
             chats::disconnect(&app.db, None).await?;
             let api = Router::new()
                 .merge(chats::router())
@@ -387,7 +400,11 @@ async fn main() -> anyhow::Result<()> {
                 .route("/sessions/{id}/close", post(routes::close))
                 .route("/operations/{id}", get(routes::operation))
                 .route("/ws/agent", get(transport::agent_upgrade))
-                .route("/ws/browser", get(transport::browser_upgrade));
+                .route("/ws/browser", get(transport::browser_upgrade))
+                .layer(axum::middleware::from_fn_with_state(
+                    app.connections.clone(),
+                    idle_update::admit,
+                ));
             let connections = app.connections.clone();
             let mut http_shutdown = connections.shutdown.subscribe();
             let router = Router::new()
@@ -416,7 +433,7 @@ async fn main() -> anyhow::Result<()> {
                         response
                     },
                 ))
-                .with_state(app);
+                .with_state(app.clone());
             let shutdown = shutdown_signal();
             if !web.join("index.html").is_file() {
                 tracing::warn!(web = %web.display(), "未找到网页 index.html；部署包请用 start-server.sh 或 --web ./web / Missing web index.html; use start-server.sh or --web ./web");
@@ -445,9 +462,18 @@ async fn main() -> anyhow::Result<()> {
                         .await
                 }
             };
+            let control = ergent_protocol::update::UpdateControl::new(update_control);
+            control.mark("ready")?;
             tokio::pin!(serve);
             tokio::select! {
                 result = &mut serve => result?,
+                guard = idle_update::wait(&app, &control) => {
+                    connections.stop();
+                    drop(guard);
+                    (&mut serve).await?;
+                    connections.drained().await;
+                    control.mark("idle")?;
+                }
                 _ = shutdown => {
                     connections.stop();
                     // Axum's upgraded callbacks are detached from its HTTP tasks.
@@ -465,6 +491,24 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn lock_database(database: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    let mut name = database.as_os_str().to_os_string();
+    name.push(".run.lock");
+    let path = PathBuf::from(name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    file.try_lock()
+        .map_err(|e| anyhow::anyhow!("无法独占 Server 数据库: {e}"))?;
+    Ok(file)
 }
 
 fn validate_tls_mode(

@@ -73,6 +73,8 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -87,6 +89,12 @@ jobs:
           name: ergent-all-platforms
           path: release/*
           if-no-files-found: error
+      - name: Attest the verified native packages
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest@v4
+        with:
+          subject-checksums: release/SHA256SUMS
+          create-storage-record: false
       - name: Create draft or upload missing verified release assets
         if: startsWith(github.ref, 'refs/tags/v')
         env:

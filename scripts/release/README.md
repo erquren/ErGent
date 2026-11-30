@@ -1,7 +1,22 @@
 # Ergent 发布包 / Native packages
 
-本包包含 Server、Agent、网页和启动脚本，可分别运行 Server 或 Agent。无需 Rust、Node.js、pnpm 或 Python；AI CLI 需自行安装在 Agent 机器上。
+本包包含 Server、Agent、网页和启动脚本，可分别运行 Server 或 Agent。直接运行二进制无需 Rust、Node.js、pnpm 或 Python。AI CLI 需自行安装在 Agent 机器上。
 Each archive includes Server, Agent, the web UI and launch scripts. No build tools are required; install your AI CLIs separately on the Agent machine.
+
+## 空闲自动升级
+
+在含有本功能的原生包目录中执行下列命令。托管启动器需要 Python 3.11+，以及服务账号能够运行的 GitHub CLI。先用该账号完成 `gh auth login`。Linux 和 macOS 的 Python 命令通常是 `python3`。
+
+```sh
+python auto_update.py server --database .local/server.db --tls-mode dev-http
+python auto_update.py agent --config .local/agent.json
+```
+
+两条命令分别用于 Server 和 Agent，使用原部署的数据库、配置、工作目录和 TLS 参数。已有 Server 启动脚本也支持环境变量 `ERGENT_AUTO_UPDATE=idle`。将选定的命令作为服务启动命令，即可在以后启动时继续托管。
+
+启动时及此后每小时检查 GitHub 的最新稳定版。下载、核对 SHA-256 和验证发布工作流签名均在旧进程运行期间完成。无人查看的终端、运行中的 CLI、等待用户审批或回答的对话都会推迟升级。等待期间可继续提交任务。繁忙、状态不明或连接着无法报告空闲的旧 Agent 时，Server 会继续等待。
+
+空闲交接会短暂断开连接；Server 停止后创建 SQLite 快照，再启动新版。新版启动失败且尚未开放任务入口时，启动器恢复旧版和数据库。同一失败版本在后续检查中跳过。数据文件旁的 `.updates` 目录保留当前版本指针、旧包和最近的升级前数据库快照，应按数据库权限保护。Docker 容器仍通过宿主机的镜像部署流程更新。
 
 ## 查看命令帮助 / Command help
 
