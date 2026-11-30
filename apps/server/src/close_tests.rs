@@ -30,7 +30,7 @@ async fn fixture() -> (tempfile::TempDir, App, SessionInfo) {
         "machine".into(),
         AgentLink {
             chat_support: crate::ChatSupport::None,
-            model_requests: Default::default(),
+            lookups: Default::default(),
             connection: "connection".into(),
             owner: "owner".into(),
             tx,

@@ -426,8 +426,36 @@ pub struct ChatQuestion {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum CodexQuery {
+    Projects {
+        cursor: Option<String>,
+    },
+    Threads {
+        project: Option<String>,
+        cursor: Option<String>,
+    },
+    Thread {
+        id: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CodexEntry {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum ChatCommand {
+    BrowseCodex {
+        query: CodexQuery,
+    },
+    SyncCodex {
+        thread_id: String,
+        checkpoint: String,
+    },
     Create {
         cwd: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -436,6 +464,8 @@ pub enum ChatCommand {
     Turn {
         cwd: String,
         thread_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        native: bool,
         text: String,
         images: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -467,6 +497,20 @@ pub enum ChatCommand {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum ChatEvent {
+    CodexPage {
+        entries: Vec<CodexEntry>,
+        cursor: Option<String>,
+    },
+    CodexMessage {
+        turn: String,
+        item: String,
+        part: usize,
+        assistant: bool,
+        text: String,
+    },
+    CodexCheckpoint {
+        turn: String,
+    },
     Models {
         models: Vec<ChatModel>,
     },

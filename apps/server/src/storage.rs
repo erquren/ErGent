@@ -90,6 +90,17 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
             .execute(&mut *tx)
             .await?;
     }
+    if sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM pragma_table_info('chats') WHERE name='native_checkpoint'",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+        == 0
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/0009_codex_library.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     Ok(db)
 }

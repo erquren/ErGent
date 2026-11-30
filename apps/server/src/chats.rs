@@ -22,13 +22,17 @@ const PAGE_SIZE: i64 = 96;
 const OWNED_CHAT: &str = "SELECT c.* FROM chats c JOIN machines m ON m.id=c.machine_id
                           WHERE c.id=? AND m.owner_id=? AND m.revoked=0";
 mod controls;
-pub(crate) use controls::model_response;
+mod library;
+pub(crate) use controls::lookup_response;
 use controls::*;
 
 pub fn router() -> Router<App> {
     Router::new()
         .route("/machines/{id}/chats", get(list).post(create))
         .route("/machines/{id}/chat-models", get(models))
+        .route("/machines/{id}/codex/projects", get(library::projects))
+        .route("/machines/{id}/codex/threads", get(library::threads))
+        .route("/machines/{id}/codex/threads/{thread}", post(library::open))
         .route("/chats/{id}", get(history).patch(update))
         .route("/chats/{id}/images/{image}", get(image))
         .route("/chats/{id}/files/{file}", get(file))
@@ -61,6 +65,7 @@ fn summary(row: &SqliteRow, support: ChatSupport) -> Value {
     let status: &str = row.get("status");
     json!({
         "id":row.get::<&str,_>("id"), "machineId":row.get::<&str,_>("machine_id"),
+        "nativeThreadId":row.get::<Option<&str>,_>("native_checkpoint").and(row.get::<Option<&str>,_>("thread_id")),
         "cwd":row.get::<&str,_>("cwd"), "title":row.get::<&str,_>("title"), "status":status,
         "model":row.get::<Option<&str>,_>("model"),"permissionMode":row.get::<&str,_>("permission_mode"),
         "reasoningEffort":row.get::<Option<&str>,_>("reasoning_effort"),"serviceTier":row.get::<Option<&str>,_>("service_tier"),
@@ -107,7 +112,7 @@ async fn list(
     .await?;
     let support = chat_support(&app, &machine, &user).await;
     Ok(Json(
-        json!({"data":{"items":rows.iter().map(|row|summary(row,support)).collect::<Vec<_>>()}}),
+        json!({"data":{"codexLibrary":support >= ChatSupport::Library,"items":rows.iter().map(|row|summary(row,support)).collect::<Vec<_>>()}}),
     ))
 }
 
@@ -502,6 +507,10 @@ async fn submit(app: App, id: String, request: Request, steer: bool) -> Reply {
         capacity(&mut tx, machine).await?;
     }
     let mut required = required_support(&settings);
+    let native = chat.get::<Option<&str>, _>("native_checkpoint").is_some();
+    if native {
+        required = ChatSupport::Library;
+    }
     if steer || !input.files.is_empty() {
         required = required.max(ChatSupport::Controls);
     }
@@ -548,6 +557,7 @@ async fn submit(app: App, id: String, request: Request, steer: bool) -> Reply {
             .bind(&id).bind(&input.text).bind(json!(urls).to_string()).bind(json!(files).to_string()).bind(request_id).bind(digest).execute(&mut *tx).await?;
         sqlx::query("UPDATE chats SET status='running',connection_id=?,active_turn=NULL,updated_at=? WHERE id=?").bind(connection).bind(storage::now()).bind(&id).execute(&mut *tx).await?;
         ChatCommand::Turn {
+            native,
             cwd: chat.get("cwd"),
             thread_id,
             text: input.text,
@@ -653,7 +663,7 @@ pub async fn record(
     // Scope every provider event to the authenticated device and the connection
     // that accepted the operation. Late events cannot resurrect a finished turn.
     let Some(row) =
-        sqlx::query("SELECT status FROM chats WHERE id=? AND machine_id=? AND connection_id=?")
+        sqlx::query("SELECT status,native_checkpoint FROM chats WHERE id=? AND machine_id=? AND connection_id=?")
             .bind(id)
             .bind(machine)
             .bind(connection)
@@ -664,7 +674,42 @@ pub async fn record(
     };
     let status = row.get::<&str, _>("status");
     let (kind, text, next) = match event {
-        ChatEvent::Models { .. } => return Ok(()),
+        ChatEvent::Models { .. } | ChatEvent::CodexPage { .. } => return Ok(()),
+        ChatEvent::CodexMessage {
+            turn,
+            item,
+            part,
+            assistant,
+            text,
+        } => {
+            if status == "creating" && row.get::<Option<&str>, _>("native_checkpoint").is_some() {
+                // A retry after a disconnect may repeat part of the last turn.
+                let kind = match (assistant, part) {
+                    (true, 0) => "assistant_message",
+                    (true, _) => "assistant_delta",
+                    (false, 0) => "user",
+                    (false, _) => "user_delta",
+                };
+                sqlx::query("INSERT OR IGNORE INTO chat_events(chat_id,kind,text,request_id)
+                    SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM codex_local_turns WHERE chat_id=? AND turn_id=?)")
+                    .bind(id).bind(kind)
+                    .bind(text).bind(format!("codex/{turn}/{item}/{part}")).bind(id).bind(turn)
+                    .execute(&mut *tx).await?;
+                tx.commit().await?;
+            }
+            return Ok(());
+        }
+        ChatEvent::CodexCheckpoint { turn } => {
+            if status == "creating" && row.get::<Option<&str>, _>("native_checkpoint").is_some() {
+                sqlx::query("UPDATE chats SET native_checkpoint=? WHERE id=?")
+                    .bind(turn)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+            return Ok(());
+        }
         ChatEvent::Ready { thread_id } => {
             if thread_id.len() > 256 {
                 return Err(invalid("无效 thread ID"));
@@ -685,6 +730,13 @@ pub async fn record(
         ChatEvent::TurnStarted { turn_id } => {
             if turn_id.is_empty() || turn_id.len() > 256 {
                 return Err(invalid("无效轮次 ID"));
+            }
+            if row.get::<Option<&str>, _>("native_checkpoint").is_some() {
+                sqlx::query("INSERT OR IGNORE INTO codex_local_turns(chat_id,turn_id) VALUES(?,?)")
+                    .bind(id)
+                    .bind(&turn_id)
+                    .execute(&mut *tx)
+                    .await?;
             }
             sqlx::query("UPDATE chats SET active_turn=? WHERE id=? AND active_turn IS NULL")
                 .bind(turn_id)

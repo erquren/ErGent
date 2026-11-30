@@ -164,13 +164,11 @@ enum ChatSupport {
     Basic,
     Controls,
     Inference,
+    Library,
 }
 struct AgentLink {
     chat_support: ChatSupport,
-    model_requests: HashMap<
-        String,
-        tokio::sync::oneshot::Sender<Result<Vec<ergent_protocol::ChatModel>, String>>,
-    >,
+    lookups: HashMap<String, tokio::sync::oneshot::Sender<ergent_protocol::ChatEvent>>,
     connection: String,
     owner: String,
     tx: mpsc::Sender<AgentCommand>,

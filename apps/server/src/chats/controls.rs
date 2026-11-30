@@ -160,32 +160,18 @@ pub(super) async fn models(
     if cwd.trim().is_empty() || cwd.len() > 4096 || cwd.contains('\0') {
         return Err(invalid("无效工作目录"));
     }
-    let (connection, permit, support) =
-        channel(&app, &machine, &user, ChatSupport::Controls).await?;
-    let request_id = format!("models/{}", Uuid::new_v4());
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    {
-        let mut hub = app.hub.lock().await;
-        let link = hub
-            .agents
-            .get_mut(&machine)
-            .filter(|l| l.connection == connection)
-            .ok_or_else(|| conflict("设备已重新连接"))?;
-        link.model_requests.retain(|_, target| !target.is_closed());
-        if link.model_requests.len() >= 4 {
-            return Err(conflict("设备正在读取模型列表"));
-        }
-        link.model_requests.insert(request_id.clone(), tx);
-        permit.send(AgentCommand::Chat {
-            chat_id: request_id,
-            command: ChatCommand::ListModels { cwd },
-        });
-    }
-    let models = tokio::time::timeout(Duration::from_secs(45), rx)
-        .await
-        .map_err(|_| conflict("读取模型列表超时"))?
-        .map_err(|_| conflict("设备连接中断"))?
-        .map_err(|reason| conflict(&reason))?;
+    let (event, support) = lookup(
+        &app,
+        &machine,
+        &user,
+        ChatSupport::Controls,
+        "models",
+        ChatCommand::ListModels { cwd },
+    )
+    .await?;
+    let ChatEvent::Models { models } = event else {
+        return Err(conflict("设备返回无效模型列表"));
+    };
     let models: Vec<_> = models
         .into_iter()
         .map(|m| {
@@ -200,10 +186,48 @@ pub(super) async fn models(
         })
         .collect();
     Ok(Json(
-        json!({"data":{"advanced":true,"inferenceControls":support == ChatSupport::Inference,"models":models}}),
+        json!({"data":{"advanced":true,"inferenceControls":support >= ChatSupport::Inference,"models":models}}),
     ))
 }
-pub(crate) async fn model_response(
+pub(super) async fn lookup(
+    app: &App,
+    machine: &str,
+    user: &str,
+    required: ChatSupport,
+    prefix: &str,
+    command: ChatCommand,
+) -> Result<(ChatEvent, ChatSupport), ApiError> {
+    let (connection, permit, support) = channel(app, machine, user, required).await?;
+    let request_id = format!("{prefix}/{}", Uuid::new_v4());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut hub = app.hub.lock().await;
+        let link = hub
+            .agents
+            .get_mut(machine)
+            .filter(|l| l.connection == connection)
+            .ok_or_else(|| conflict("设备已重新连接"))?;
+        link.lookups.retain(|_, target| !target.is_closed());
+        if link.lookups.len() >= 4 {
+            return Err(conflict("设备连接繁忙"));
+        }
+        link.lookups.insert(request_id.clone(), tx);
+        permit.send(AgentCommand::Chat {
+            chat_id: request_id,
+            command,
+        });
+    }
+    let event = tokio::time::timeout(Duration::from_secs(60), rx)
+        .await
+        .map_err(|_| conflict("读取设备数据超时"))?
+        .map_err(|_| conflict("设备连接中断"))?;
+    match event {
+        ChatEvent::Failed { message } => Err(conflict(&message)),
+        other => Ok((other, support)),
+    }
+}
+
+pub(crate) async fn lookup_response(
     app: &App,
     machine: &str,
     connection: &str,
@@ -217,14 +241,9 @@ pub(crate) async fn model_response(
         .agents
         .get_mut(machine)
         .filter(|a| a.connection == connection)
-        .and_then(|l| l.model_requests.remove(id))
+        .and_then(|l| l.lookups.remove(id))
     {
-        let reply = match event {
-            ChatEvent::Models { models } => Ok(models),
-            ChatEvent::Failed { message } => Err(message),
-            _ => Err("设备返回无效模型列表".into()),
-        };
-        let _ = target.send(reply);
+        let _ = target.send(event);
     }
 }
 pub(super) fn parse_array(json: &str) -> Result<Value, ApiError> {

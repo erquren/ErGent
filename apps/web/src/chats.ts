@@ -51,6 +51,7 @@ export interface ChatQuestion {
 }
 
 export interface ChatSummary {
+  nativeThreadId?: string | null;
   id: string;
   machineId: string;
   title: string;
@@ -80,6 +81,8 @@ export interface ChatEvent {
   kind:
     | "user"
     | "assistant_delta"
+    | "assistant_message"
+    | "user_delta"
     | "activity"
     | "approval"
     | "approval_resolved"
@@ -100,8 +103,10 @@ export function useChats(user: string | null, machinesKey: string) {
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [revision, setRevision] = useState(0);
   const [listError, setListError] = useState("");
+  const [libraryDevices, setLibraryDevices] = useState<Set<string>>(new Set());
   useEffect(() => {
     setChats([]);
+    setLibraryDevices(new Set());
     setListError("");
   }, [user]);
   useEffect(() => {
@@ -116,10 +121,23 @@ export function useChats(user: string | null, machinesKey: string) {
       clearTimeout(timer);
       const results = await Promise.allSettled(
         machineIds.map((id) =>
-          api<{ items: ChatSummary[] }>(`/machines/${id}/chats`),
+          api<{ items: ChatSummary[]; codexLibrary?: boolean }>(
+            `/machines/${id}/chats`,
+          ),
         ),
       );
       if (disposed) return;
+      setLibraryDevices(
+        (previous) =>
+          new Set(
+            machineIds.filter((id, i) => {
+              const result = results[i];
+              return result.status === "fulfilled"
+                ? result.value.codexLibrary
+                : previous.has(id);
+            }),
+          ),
+      );
       setChats((current) =>
         results.flatMap((res, i) =>
           res.status === "fulfilled"
@@ -173,5 +191,5 @@ export function useChats(user: string | null, machinesKey: string) {
       return items.map((c) => (c.id === chat.id ? chat : c));
     });
   }, []);
-  return { chats, add, observe, listError };
+  return { chats, add, observe, listError, libraryDevices };
 }

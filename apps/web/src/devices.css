@@ -1,3 +1,82 @@
+.codex-library.device-manager {
+  width: min(780px, 94vw);
+}
+.library-columns {
+  display: grid;
+  grid-template-columns: minmax(128px, 30%) minmax(0, 1fr);
+  min-height: 0;
+}
+.library-projects,
+.library-threads {
+  overflow: auto;
+  padding: 12px;
+  min-width: 0;
+}
+.library-projects {
+  border-right: 1px solid var(--border);
+}
+.library-projects button,
+.library-thread {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  text-align: start;
+  padding: 8px;
+  border: 0;
+  background: transparent;
+}
+.library-projects button svg {
+  flex: none;
+}
+.library-projects button[aria-pressed="true"],
+.library-thread:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.library-threads h3 {
+  margin: 0 0 8px;
+}
+.library-thread span {
+  flex: 1;
+  min-width: 0;
+}
+.library-projects span,
+.library-thread strong,
+.library-thread small,
+.library-path {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.library-thread small,
+.library-path {
+  color: var(--muted);
+}
+.library-path {
+  margin-bottom: 8px;
+}
+@media (max-width: 600px) {
+  .library-columns {
+    display: flex;
+    flex-direction: column;
+  }
+  .library-projects {
+    display: flex;
+    overflow-x: auto;
+    flex-shrink: 0;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .library-projects button {
+    width: auto;
+    flex-shrink: 0;
+    max-width: 70vw;
+    white-space: nowrap;
+  }
+}
 .device-heading-actions {
   display: flex;
   align-items: center;

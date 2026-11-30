@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, MessageSquare, Monitor, RefreshCw } from "lucide-react";
 import { api, ApiError, csrf } from "./api";
 import { t } from "./i18n";
 import { setupValidationMessage } from "./setup";
@@ -174,6 +174,26 @@ export function AuthScreen({
         <div className="login-intro">
           <h1>{t("远程工作台")}</h1>
           <p>{t("从浏览器连接你的设备，打开终端或与 Codex 对话。")}</p>
+          <ul className="login-features">
+            <li>
+              <span aria-hidden="true">
+                <Monitor size={16} />
+              </span>
+              {t("多台设备，统一访问真实终端")}
+            </li>
+            <li>
+              <span aria-hidden="true">
+                <MessageSquare size={16} />
+              </span>
+              {t("Codex 图文会话，随时追加要求")}
+            </li>
+            <li>
+              <span aria-hidden="true">
+                <RefreshCw size={16} />
+              </span>
+              {t("断线自动重连，终端在设备上持续运行")}
+            </li>
+          </ul>
         </div>
       </section>
       <section

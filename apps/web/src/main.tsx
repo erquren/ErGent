@@ -22,6 +22,7 @@ import {
   Check,
   Languages,
   Settings2,
+  FolderOpen,
   PanelLeftClose,
   PanelLeftOpen,
   GripVertical,
@@ -51,6 +52,7 @@ import { CreatedSessions } from "./created-sessions";
 import { DeviceManager } from "./DeviceManager";
 import { DeviceTerminals } from "./DeviceTerminals";
 import { DeviceChats } from "./DeviceChats";
+import { CodexLibrary } from "./CodexLibrary";
 import { ChatSettingsFields } from "./ChatSettings";
 import { DeviceMenu } from "./DeviceMenu";
 import { ChatView } from "./ChatView";
@@ -68,6 +70,7 @@ import {
   moveDevice,
 } from "./device-order";
 import "./devices.css";
+import "./polish.css";
 
 function App() {
   const { preference, setPreference } = useLanguage();
@@ -153,6 +156,7 @@ function App() {
   const [sidebarSection, setSidebarSection] = useState<"chats" | "terminals">(
     "terminals",
   );
+  const [libraryId, setLibraryId] = useState<string | null>(null);
   const [chatManagerId, setChatManagerId] = useState<string | null>(null);
   const [dismissedChatNotices, setDismissedChatNotices] = useState<string[]>(
     [],
@@ -230,6 +234,7 @@ function App() {
     add: addChat,
     observe: observeChat,
     listError,
+    libraryDevices,
   } = useChats(user, machineIds);
   const activeChat = chats.find(
     (chat) =>
@@ -564,6 +569,9 @@ function App() {
       setTerminalListMachineId(null);
       selectWorkspace(`chat/${chat.id}`);
     });
+  const libraryMachine = machines.find(
+    (m) => m.id === libraryId && m.online && !m.revoked,
+  );
   const chatManagerMachine = machines.find(
     (m) => m.id === chatManagerId && !m.revoked,
   );
@@ -992,6 +1000,20 @@ function App() {
                       </button>
                     ))}
                 {sidebarSection === "chats" &&
+                  m.online &&
+                  libraryDevices.has(m.id) && (
+                    <button
+                      className="manage-chats-link"
+                      onClick={() => {
+                        setLibraryId(m.id);
+                        setNavOpen(false);
+                      }}
+                    >
+                      <FolderOpen size={15} />
+                      {t("本机 Codex 项目")}
+                    </button>
+                  )}
+                {sidebarSection === "chats" &&
                   chats
                     .filter((chat) => chat.machineId === m.id)
                     .map((chat) => (
@@ -999,8 +1021,25 @@ function App() {
                         key={chat.id}
                         className={`session-card ${chat.id === activeChat?.id ? "selected" : ""}`}
                         onClick={() => {
-                          selectWorkspace(`chat/${chat.id}`);
-                          setNavOpen(false);
+                          if (
+                            chat.nativeThreadId &&
+                            m.online &&
+                            libraryDevices.has(m.id) &&
+                            chat.id !== activeChat?.id
+                          ) {
+                            void act(async () => {
+                              const refreshed = await api<ChatSummary>(
+                                `/machines/${m.id}/codex/threads/${chat.nativeThreadId}`,
+                                "POST",
+                              );
+                              addChat(refreshed);
+                              selectWorkspace(`chat/${chat.id}`);
+                              setNavOpen(false);
+                            });
+                          } else {
+                            selectWorkspace(`chat/${chat.id}`);
+                            setNavOpen(false);
+                          }
                           setConfirmClose(false);
                         }}
                       >
@@ -1425,6 +1464,7 @@ function App() {
             <div className="overview-heading">
               <div>
                 <h1>{t("工作台")}</h1>
+                <p>{t("管理你的设备、会话与终端。")}</p>
               </div>
               <div className="overview-create-actions">
                 <button
@@ -1599,6 +1639,19 @@ function App() {
             </div>
           ))}
         </aside>
+      )}
+      {libraryMachine && (
+        <CodexLibrary
+          key={libraryMachine.id}
+          machine={libraryMachine}
+          onClose={() => setLibraryId(null)}
+          onOpen={(chat) => {
+            addChat(chat);
+            selectWorkspace(`chat/${chat.id}`);
+            setLibraryId(null);
+            setNavOpen(false);
+          }}
+        />
       )}
       {chatManagerMachine && (
         <DeviceChats

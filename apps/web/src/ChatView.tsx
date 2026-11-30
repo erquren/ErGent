@@ -79,6 +79,10 @@ function appendEvents(previous: ChatEvent[], events: ChatEvent[]) {
     const last = merged.at(-1);
     if (last?.kind === "assistant_delta" && event.kind === "assistant_delta")
       merged[merged.length - 1] = { ...last, text: last.text + event.text };
+    else if (last?.kind === "user" && event.kind === "user_delta")
+      merged[merged.length - 1] = { ...last, text: last.text + event.text };
+    else if (event.kind === "assistant_message")
+      merged.push({ ...event, kind: "assistant_delta" });
     else if (event.kind !== "ready") merged.push(event);
   }
   return merged;
@@ -407,15 +411,23 @@ export function ChatView({
             node.scrollHeight - node.scrollTop - node.clientHeight < 72;
         }}
       >
-        {!events.length && loaded && (
-          <div className="chat-empty">
-            <span className="chat-emblem chat-start-emblem" aria-hidden="true">
-              <Layers3 size={36} strokeWidth={1.3} />
-            </span>
-            <h2>{t("和 Codex 开始对话")}</h2>
-            <p>{t("描述任务，或添加文件。")}</p>
-          </div>
+        {chat.nativeThreadId && chat.status === "creating" && (
+          <p role="status">{t("正在读取 Codex 历史消息")}</p>
         )}
+        {!events.length &&
+          loaded &&
+          !(chat.nativeThreadId && chat.status === "creating") && (
+            <div className="chat-empty">
+              <span
+                className="chat-emblem chat-start-emblem"
+                aria-hidden="true"
+              >
+                <Layers3 size={36} strokeWidth={1.3} />
+              </span>
+              <h2>{t("和 Codex 开始对话")}</h2>
+              <p>{t("描述任务，或添加文件。")}</p>
+            </div>
+          )}
         {!loaded && !events.length && !syncError && (
           <div className="chat-empty">
             <Loader size={20} />

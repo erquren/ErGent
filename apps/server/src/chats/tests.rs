@@ -46,7 +46,7 @@ impl Fixture {
             "device".into(),
             AgentLink {
                 chat_support,
-                model_requests: Default::default(),
+                lookups: Default::default(),
                 connection: "link".into(),
                 owner: "alice".into(),
                 tx: sender,
@@ -109,6 +109,118 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.server.abort();
     }
+}
+
+#[tokio::test]
+async fn opening_a_native_chat_is_scoped_and_resumes_the_same_thread() {
+    use ergent_protocol::{CodexEntry, CodexQuery};
+    let mut f = Fixture::new(ChatSupport::Library).await;
+    let native = Uuid::new_v4().to_string();
+    let path = format!("/machines/device/codex/threads/{native}");
+    assert_eq!(
+        f.get("/machines/device/codex/projects", "bob")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let mut chat_id = String::new();
+    for attempt in 0..2 {
+        let pending = tokio::spawn(read_json(f.post(&path, &json!({}))));
+        let Some(AgentCommand::Chat {
+            chat_id: lookup,
+            command:
+                ChatCommand::BrowseCodex {
+                    query: CodexQuery::Thread { id },
+                },
+        }) = f.commands.recv().await
+        else {
+            panic!("expected lookup")
+        };
+        assert_eq!(id, native);
+        lookup_response(
+            &f.app,
+            "device",
+            "link",
+            &lookup,
+            ChatEvent::CodexPage {
+                entries: vec![CodexEntry {
+                    id: native.clone(),
+                    title: "Existing thread".into(),
+                    cwd: "/work".into(),
+                }],
+                cursor: None,
+            },
+        )
+        .await;
+        let data = pending.await.unwrap();
+        assert_eq!(data["data"]["nativeThreadId"], native);
+        let id = data["data"]["id"].as_str().unwrap();
+        let Some(AgentCommand::Chat {
+            command:
+                ChatCommand::SyncCodex {
+                    thread_id,
+                    checkpoint,
+                },
+            ..
+        }) = f.commands.recv().await
+        else {
+            panic!("expected native history")
+        };
+        assert_eq!(thread_id, native);
+        if attempt == 0 {
+            chat_id = id.to_owned();
+            assert!(checkpoint.is_empty());
+        } else {
+            assert_eq!(id, chat_id);
+            assert_eq!(checkpoint, "past");
+        }
+        f.record(
+            id,
+            ChatEvent::CodexMessage {
+                turn: "past".into(),
+                item: "question".into(),
+                part: 0,
+                assistant: false,
+                text: "Earlier prompt".into(),
+            },
+        )
+        .await;
+        f.record(
+            id,
+            ChatEvent::CodexCheckpoint {
+                turn: "past".into(),
+            },
+        )
+        .await;
+        f.record(
+            id,
+            ChatEvent::Ready {
+                thread_id: native.clone(),
+            },
+        )
+        .await;
+    }
+    let history = read_json(f.get(&format!("/chats/{chat_id}"), "alice")).await;
+    assert_eq!(
+        history["data"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "user")
+            .count(),
+        1
+    );
+    read_json(f.post(
+        &format!("/chats/{chat_id}/turn"),
+        &json!({"text":"Continue","requestId":Uuid::new_v4()}),
+    ))
+    .await;
+    assert!(
+        matches!(f.commands.recv().await,Some(AgentCommand::Chat{command:ChatCommand::Turn{thread_id,native:true,..},..}) if thread_id==native)
+    );
 }
 
 #[tokio::test]
@@ -420,7 +532,7 @@ async fn chat_controls_preserve_acknowledgements_and_attachment_access() {
         panic!("model request")
     };
     assert_eq!(cwd, "/work");
-    model_response(
+    lookup_response(
         &f.app,
         "device",
         "link",

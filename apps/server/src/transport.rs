@@ -66,6 +66,8 @@ pub async fn agent_upgrade(
         ChatSupport::None
     } else if !enabled("x-ergent-chat-controls") {
         ChatSupport::Basic
+    } else if enabled("x-ergent-chat-inference") && enabled("x-ergent-codex-library") {
+        ChatSupport::Library
     } else if enabled("x-ergent-chat-inference") {
         ChatSupport::Inference
     } else {
@@ -149,7 +151,7 @@ async fn agent_socket(
             machine.clone(),
             AgentLink {
                 chat_support,
-                model_requests: Default::default(),
+                lookups: Default::default(),
                 connection: connection.clone(),
                 owner: owner.clone(),
                 tx,
@@ -203,8 +205,8 @@ async fn agent_socket(
                     match event {
                         AgentEvent::Chat { chat_id, event } => {
                             if chat_support == ChatSupport::None || epoch.is_none() {break;}
-                            if chat_id.starts_with("models/") {
-                                crate::chats::model_response(&app,&machine,&connection,&chat_id,event).await;
+                            if chat_id.starts_with("models/") || chat_id.starts_with("codex/") {
+                                crate::chats::lookup_response(&app,&machine,&connection,&chat_id,event).await;
                             } else if crate::chats::record(&app.db, &machine, &connection, &chat_id, event).await.is_err() { break; }
                         }
                         AgentEvent::InventoryChunk(_) => unreachable!(),

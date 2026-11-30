@@ -29,7 +29,7 @@ async fn app(path: &std::path::Path) -> App {
         "machine".into(),
         AgentLink {
             chat_support: crate::ChatSupport::None,
-            model_requests: Default::default(),
+            lookups: Default::default(),
             connection: "connection".into(),
             owner: "owner".into(),
             tx,

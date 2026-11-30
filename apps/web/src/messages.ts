@@ -1,5 +1,15 @@
 // Canonical UI copy → English. Product names and terminal output are never translated.
 export const english: Record<string, string> = {
+  "本机 Codex 项目": "Local Codex projects",
+  "正在读取 Codex 历史消息": "Loading Codex history",
+  "此会话仍在 Codex 中执行，请等待本轮结束": "This thread is still running in Codex. Wait for the turn to finish.",
+  "当前 Codex 账号中找不到此会话": "This thread is unavailable for the current Codex account",
+  正在加载: "Loading",
+  重试: "Retry",
+  加载更多: "Load more",
+  全部会话: "All chats",
+  项目: "Projects",
+  正在打开会话: "Opening chat",
   斜杠命令: "Slash commands",
   关闭命令菜单: "Close command menu",
   没有匹配的命令: "No matching commands",
@@ -177,6 +187,11 @@ export const english: Record<string, string> = {
   远程工作台: "Remote workspace",
   "从浏览器连接你的设备，打开终端或与 Codex 对话。":
     "Connect to your devices from the browser to open a terminal or chat with Codex.",
+  "多台设备，统一访问真实终端": "Real shell terminals across all your devices",
+  "Codex 图文会话，随时追加要求": "Codex chats with images and files, steer anytime",
+  "断线自动重连，终端在设备上持续运行":
+    "Auto-reconnect; terminals keep running on the device",
+  "管理你的设备、会话与终端。": "Manage your devices, chats, and terminals.",
   暂无设备: "No devices yet",
   在线设备: "Online devices",
   运行中的终端: "Running terminals",

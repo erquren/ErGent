@@ -1,6 +1,7 @@
 use anyhow::{bail, ensure, Context, Result};
 mod files;
 mod inference;
+mod library;
 use ergent_protocol::{
     AgentEvent, ChatCommand, ChatEvent, ChatModel, ChatQuestion, ChatSettings, PermissionMode,
 };
@@ -243,6 +244,25 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
     }
 }
 
+async fn initialized(
+    cwd: &str,
+    interactive: bool,
+) -> Result<(Child, Rpc<ChildStdout, ChildStdin>)> {
+    let (child, mut codex) = launch(cwd, interactive)?;
+    codex
+        .setup_call(
+            1,
+            "initialize",
+            json!({
+                "clientInfo":{"name":"ergent","version":env!("CARGO_PKG_VERSION")},
+                "capabilities":{"experimentalApi":interactive}
+            }),
+        )
+        .await?;
+    codex.write(json!({"method":"initialized"})).await?;
+    Ok((child, codex))
+}
+
 fn rpc_result(msg: &Value) -> Result<Value> {
     if let Some(error) = msg.get("error") {
         bail!("Codex: {}", error["message"].as_str().unwrap_or("请求失败"));
@@ -314,11 +334,19 @@ async fn run(
     out: &Output,
     control: mpsc::Receiver<ChatCommand>,
 ) -> Result<ChatEvent> {
+    if matches!(
+        &command,
+        ChatCommand::BrowseCodex { .. } | ChatCommand::SyncCodex { .. }
+    ) {
+        return library::run(command, out).await;
+    }
+    let native = matches!(&command, ChatCommand::Turn { native: true, .. });
     let model_list = matches!(&command, ChatCommand::ListModels { .. });
     let (cwd, thread_id, turn, settings) = match command {
         ChatCommand::ListModels { cwd } => (cwd, String::new(), None, None),
         ChatCommand::Create { cwd, settings } => (cwd, String::new(), None, settings),
         ChatCommand::Turn {
+            native: _,
             cwd,
             thread_id,
             text,
@@ -334,18 +362,10 @@ async fn run(
         _ => bail!("无效的会话操作"),
     };
     let interactive = settings.is_some();
-    let (mut child, mut codex) = launch(&cwd, interactive)?;
-    codex
-        .setup_call(
-            1,
-            "initialize",
-            json!({
-                "clientInfo":{"name":"ergent","version":env!("CARGO_PKG_VERSION")},
-                "capabilities":{"experimentalApi":interactive}
-            }),
-        )
-        .await?;
-    codex.write(json!({"method":"initialized"})).await?;
+    let (mut child, mut codex) = initialized(&cwd, interactive).await?;
+    if native {
+        library::check_resume(&mut codex, &thread_id).await?;
+    }
     if model_list {
         return Ok(ChatEvent::Models {
             models: inference::list_models(&mut codex, &cwd).await?,
