@@ -22,7 +22,7 @@ A personal development workspace in your browser, with native Agents exposing re
 
 - 在网页上按设备创建 Codex 会话，选择模型、推理强度和执行权限，发送附件、追加要求、处理审批。
 - 在「会话」中打开「本机 Codex 项目」，浏览设备上的项目和已有对话，读取历史并继续同一会话。
-- 支持可选的 Pocket ID 单点登录，可将登录身份关联到已有设备所有者。配置步骤见 [Docker 部署指南](docs/docker.md)。
+- 支持可选的 Pocket ID 单点登录，可将登录身份关联到已有设备所有者。配置步骤见[服务端的 Pocket ID 接入说明](docs/server.md#可选接入家庭站点的-pocket-id)。
 
 从 v1.7.0 升级时，Server 会迁移数据库以保存会话、设置和同步记录。升级前请备份数据库和 Agent 配置，并保存正在运行的终端任务。详见[升级指南](docs/upgrade.md)。
 
