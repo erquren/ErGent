@@ -1,6 +1,6 @@
 import { t, useLanguage } from "./i18n";
 import { randomId, copyText } from "./browser";
-import React, { useEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowUpRight,
@@ -56,7 +56,8 @@ import { CodexLibrary } from "./CodexLibrary";
 import { NewChatDialog, type NewChatRequest } from "./NewChatDialog";
 import { rememberChatSettings } from "./chat-preferences";
 import { DeviceMenu } from "./DeviceMenu";
-import { ChatView, type InitialChatDraft } from "./ChatView";
+import type { InitialChatDraft } from "./ChatView";
+import "./chat.css";
 import {
   useChats,
   providerNames,
@@ -74,6 +75,8 @@ import {
 } from "./device-order";
 import "./devices.css";
 import "./polish.css";
+
+const ChatView = lazy(() => import("./ChatView"));
 
 function App() {
   const { preference, setPreference } = useLanguage();
@@ -1223,45 +1226,53 @@ function App() {
           </div>
         )}
         {activeChat ? (
-          <ChatView
-            key={activeChat.id}
-            initial={activeChat}
-            online={!!machine?.online && connected}
-            initialDraft={firstMessages.current.get(activeChat.id)}
-            onDraftChange={(draft) => {
-              firstMessages.current.set(activeChat.id, draft);
-            }}
-            onDraftSent={(requestId) => {
-              if (
-                firstMessages.current.get(activeChat.id)?.requestId ===
-                requestId
-              )
-                firstMessages.current.delete(activeChat.id);
-            }}
-            onUpdate={(updated) => {
-              addChat(updated);
-              rememberChatSettings(
-                user,
-                updated.machineId,
-                updated.provider ?? "codex",
-                updated.cwd,
-                {
-                  model: updated.model ?? null,
-                  reasoningEffort: updated.reasoningEffort ?? null,
-                  serviceTier: updated.serviceTier ?? null,
-                  permissionMode: updated.permissionMode ?? "default",
-                  providerMode: updated.providerMode ?? null,
-                },
-              );
-            }}
-            onSnapshot={observeChat}
-            onNewChat={
-              machine?.online && connected
-                ? (cwd) => newChat(machine, cwd, activeChat.provider)
-                : undefined
+          <Suspense
+            fallback={
+              <div className="chat-empty" role="status">
+                {t("正在载入会话")}
+              </div>
             }
-            onResumeChat={machine ? () => openChatManager(machine) : undefined}
-          />
+          >
+            <ChatView
+              key={activeChat.id}
+              initial={activeChat}
+              online={!!machine?.online && connected}
+              initialDraft={firstMessages.current.get(activeChat.id)}
+              onDraftChange={(draft) => {
+                firstMessages.current.set(activeChat.id, draft);
+              }}
+              onDraftSent={(requestId) => {
+                if (
+                  firstMessages.current.get(activeChat.id)?.requestId ===
+                  requestId
+                )
+                  firstMessages.current.delete(activeChat.id);
+              }}
+              onUpdate={(updated) => {
+                addChat(updated);
+                rememberChatSettings(
+                  user,
+                  updated.machineId,
+                  updated.provider ?? "codex",
+                  updated.cwd,
+                  {
+                    model: updated.model ?? null,
+                    reasoningEffort: updated.reasoningEffort ?? null,
+                    serviceTier: updated.serviceTier ?? null,
+                    permissionMode: updated.permissionMode ?? "default",
+                    providerMode: updated.providerMode ?? null,
+                  },
+                );
+              }}
+              onSnapshot={observeChat}
+              onNewChat={
+                machine?.online && connected
+                  ? (cwd) => newChat(machine, cwd, activeChat.provider)
+                  : undefined
+              }
+              onResumeChat={machine ? () => openChatManager(machine) : undefined}
+            />
+          </Suspense>
         ) : active ? (
           <div className="terminal-page">
             <div className="terminal-heading">

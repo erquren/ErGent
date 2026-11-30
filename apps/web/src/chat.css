@@ -201,13 +201,14 @@
   overflow-wrap: anywhere;
   margin: 0 0 22px;
 }
-.chat-message p,
+.from-user > p,
 .chat-step span,
 .chat-approval p {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.chat-message p {
+.from-user > p,
+.chat-markdown {
   font-size: 15px;
   line-height: 1.7;
 }
@@ -227,8 +228,90 @@
   font-size: 11px;
   color: var(--secondary);
 }
+.chat-markdown :where(h1, h2, h3, h4, h5, h6, p, ol, ul, blockquote, figure, hr) {
+  margin: 0;
+}
+.chat-markdown > * + *,
+.chat-markdown blockquote > * + *,
+.chat-markdown li > * + p {
+  margin-block-start: 0.7em;
+}
+.chat-markdown :where(h1, h2, h3, h4, h5, h6) {
+  font-size: 1em;
+  line-height: 1.35;
+  font-weight: 650;
+}
+.chat-markdown h1 {
+  font-size: 1.4em;
+}
+.chat-markdown h2 {
+  font-size: 1.22em;
+}
+.chat-markdown h3 {
+  font-size: 1.08em;
+}
+.chat-markdown > * + :is(h1, h2, h3, h4, h5, h6) {
+  margin-block-start: 1.15em;
+}
+.chat-markdown :where(ul, ol) {
+  padding-inline-start: 1.65em;
+}
+.chat-markdown li + li {
+  margin-block-start: 0.2em;
+}
+.chat-markdown .task-list-item {
+  list-style: none;
+}
+.chat-markdown .task-list-item > input,
+.chat-markdown .task-list-item > p > input {
+  margin-inline: -1.4em 0.35em;
+}
+.chat-markdown blockquote {
+  padding-inline-start: 0.9em;
+  border-inline-start: 3px solid var(--border-strong);
+  color: var(--secondary);
+}
+.chat-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--chat-rim);
+}
+.chat-markdown a {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+.chat-markdown :not(pre) > code {
+  padding: 0.1em 0.32em;
+  border-radius: 4px;
+  background: var(--chat-recess);
+  font: 0.9em ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.chat-table {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--chat-rim);
+  border-radius: var(--r-md);
+}
+.chat-table table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.93em;
+}
+.chat-table :is(th, td) {
+  max-width: min(28em, 68vw);
+  padding: 0.45em 0.8em;
+  text-align: start;
+  vertical-align: top;
+}
+.chat-table th {
+  background: var(--chat-recess);
+  font-weight: 650;
+}
+.chat-table td {
+  border-top: 1px solid var(--chat-rim);
+}
 .chat-code {
-  margin: 12px 0 0;
   max-width: 100%;
   border: 1px solid var(--chat-rim);
   border-radius: 13px;
@@ -236,7 +319,10 @@
   overflow: hidden;
 }
 .chat-code figcaption {
-  padding: 6px 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px 3px 13px;
   border-bottom: 1px solid var(--chat-rim);
   color: var(--secondary);
   font:
@@ -247,6 +333,17 @@
   text-transform: uppercase;
   letter-spacing: 0.09em;
   overflow-wrap: anywhere;
+}
+.chat-code button {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  gap: 5px;
+  min-height: 30px;
+  padding: 3px 7px;
+  border: 0;
+  background: transparent;
+  font: 12px/1.4 system-ui, sans-serif;
+  text-transform: none;
 }
 .chat-code pre {
   max-width: 100%;
@@ -261,9 +358,6 @@
     Consolas,
     monospace;
   user-select: text;
-}
-.chat-code + p {
-  margin-top: 10px;
 }
 .chat-step {
   gap: 8px;
@@ -848,7 +942,8 @@ dialog.modal:has(.chat-settings-fields) {
   .chat-message {
     margin-bottom: 15px;
   }
-  .chat-message p {
+  .from-user > p,
+  .chat-markdown {
     font-size: 14px;
   }
   .chat-questions {

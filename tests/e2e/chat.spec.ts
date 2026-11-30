@@ -551,6 +551,96 @@ for (const [provider, name] of [
   });
 }
 
+test("assistant replies render Markdown from history and across streamed chunks", async ({
+  page,
+}) => {
+  const { origin, events } = await mockChatWorkspace(page, "格式化回复");
+  const code = "  const message = '" + "abc".repeat(40) + "';";
+  events.push(
+    { id: 1, kind: "assistant_message", text: "## 上轮总结" },
+    { id: 2, kind: "user", text: "**请给出步骤**" },
+    {
+      id: 3,
+      kind: "assistant_delta",
+      text:
+        "### 操作步骤\n\n1. **构建**\n   - 运行 `pnpm build`\n\n~~~js\n" +
+        code.slice(0, 12),
+    },
+  );
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.addInitScript(() =>
+    sessionStorage.setItem("ergent.currentChat.tester", "chat/chat-1"),
+  );
+  await page.goto(origin);
+  await expect(page.getByRole("heading", { name: "上轮总结" })).toBeVisible();
+  await expect(page.locator(".from-user p")).toHaveText("**请给出步骤**");
+  const reply = page.locator(".from-agent").last();
+  await expect(reply.locator("pre code")).toHaveText(code.slice(0, 12));
+  events.push({
+    id: 4,
+    kind: "assistant_delta",
+    text: [
+      code.slice(12),
+      "~~~",
+      "",
+      "> 先阅读[说明](https://example.com/docs)。",
+      "",
+      "| 项目 | 结果 | 备注 |",
+      "| --- | --- | --- |",
+      "| 构建与发布前的准备工作 | 所有检查均已通过 | 已验证桌面与手机端的显示效果 |",
+      "",
+      "第一行",
+      "第二行",
+      "",
+      "<b>原样显示</b> [无效链接](javascript:void(0))",
+    ].join("\n"),
+  });
+  await expect(reply.getByRole("table")).toBeVisible();
+  await expect(
+    reply.getByRole("heading", { name: "操作步骤", level: 3 }),
+  ).toBeVisible();
+  await expect(reply.locator("ol strong")).toHaveText("构建");
+  await expect(reply.locator("ol ul code")).toHaveText("pnpm build");
+  await expect(reply.locator("blockquote a")).toHaveAttribute(
+    "href",
+    "https://example.com/docs",
+  );
+  await expect(reply.getByRole("columnheader", { name: "结果" })).toBeVisible();
+  await expect(
+    reply.locator("p", { hasText: "第一行" }).locator("br"),
+  ).toHaveCount(1);
+  await expect(reply).toContainText("<b>原样显示</b>");
+  await expect(reply.getByRole("link", { name: "无效链接" })).toHaveCount(0);
+  await expect(reply.locator("pre code")).toHaveJSProperty("textContent", code);
+  for (const selector of ["pre", ".chat-table"]) {
+    expect(
+      await reply
+        .locator(selector)
+        .evaluate((el) => el.scrollWidth > el.clientWidth),
+    ).toBe(true);
+  }
+  expect(
+    await page
+      .locator(".chat-log")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: (value: string) => sessionStorage.setItem("copied", value),
+      },
+    }),
+  );
+  await reply.getByRole("button", { name: "复制代码" }).click();
+  await expect(reply.getByRole("button", { name: "已复制" })).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem("copied"))).toBe(
+    code,
+  );
+  await page.reload();
+  await expect(reply.locator("pre code")).toHaveJSProperty("textContent", code);
+  await expect(reply.getByRole("table")).toBeVisible();
+});
+
 test("mobile chat sends photos, reads replies and returns to the same conversation", async ({
   page,
 }) => {

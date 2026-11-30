@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   Layers3,
@@ -34,6 +34,7 @@ import {
   type ChatSlashCommand,
 } from "./useChatSlashCommands";
 import { ChatQuestions } from "./ChatQuestions";
+import { AssistantText } from "./AssistantText";
 import { ChatDraftAttachments } from "./ChatDraftAttachments";
 import {
   attachmentLimit,
@@ -41,7 +42,6 @@ import {
   type DraftFile,
   type DraftImage,
 } from "./chat-images";
-import "./chat.css";
 
 const statusLabels: Record<ChatSummary["status"], string> = {
   creating: "正在连接 {tool}",
@@ -83,49 +83,6 @@ function appendEvents(previous: ChatEvent[], events: ChatEvent[]) {
   return merged;
 }
 
-// Keep an unfinished fence open while a streamed reply is arriving.
-const AssistantText = memo(function AssistantText({ text }: { text: string }) {
-  const blocks: { code: boolean; value: string; language: string }[] = [];
-  let fence = "";
-  let language = "";
-  let lines: string[] = [];
-  const flush = () => {
-    if (lines.length)
-      blocks.push({ code: !!fence, value: lines.join("\n"), language });
-    lines = [];
-  };
-  for (const line of text.split(/\r?\n/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (!fence && marker) {
-      flush();
-      fence = marker[1];
-      language = marker[2].trim().split(/\s+/, 1)[0];
-    } else if (
-      marker &&
-      marker[1][0] === fence[0] &&
-      marker[1].length >= fence.length &&
-      !marker[2].trim()
-    ) {
-      flush();
-      fence = "";
-      language = "";
-    } else lines.push(line);
-  }
-  flush();
-  return blocks.map((block, i) =>
-    block.code ? (
-      <figure className="chat-code" key={i}>
-        {block.language && <figcaption>{block.language}</figcaption>}
-        <pre tabIndex={0}>
-          <code>{block.value}</code>
-        </pre>
-      </figure>
-    ) : (
-      <p key={i}>{block.value}</p>
-    ),
-  );
-});
-
 export interface InitialChatDraft {
   text: string;
   images: DraftImage[];
@@ -134,7 +91,7 @@ export interface InitialChatDraft {
   autoSend?: boolean;
 }
 
-export function ChatView({
+export default function ChatView({
   initial,
   online,
   onUpdate,

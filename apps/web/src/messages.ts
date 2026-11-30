@@ -389,6 +389,8 @@ export const english: Record<string, string> = {
   一次性注册凭据: "One-time enrollment token",
   "复制失败，请手动复制": "Copy failed. Please copy manually.",
   复制: "Copy",
+  复制代码: "Copy code",
+  已复制: "Copied",
   注册后运行: "After enrollment, run ",
   "。使用默认配置路径时，在同一目录运行两条命令。":
     ". When using the default config path, run both commands from the same directory.",
