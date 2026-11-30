@@ -1,6 +1,6 @@
 use super::{AsyncRead, AsyncWrite, ChatModel, ChatSettings, Rpc};
 use anyhow::{ensure, Context, Result};
-use ergent_protocol::ChatServiceTier;
+use ergent_protocol::{ChatEvent, ChatModelDefaults, ChatServiceTier};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -89,37 +89,31 @@ async fn catalog<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 pub(super) async fn list_models<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     rpc: &mut Rpc<R, W>,
     cwd: &str,
-) -> Result<Vec<ChatModel>> {
+) -> Result<ChatEvent> {
     let mut models: Vec<_> = catalog(rpc).await?.into_iter().map(|e| e.model).collect();
-    // isDefault in model/list is the catalog recommendation. The effective
-    // device model may instead come from a user, profile or workspace setting.
-    let config = rpc
-        .setup_call(7, "config/read", json!({"cwd":cwd,"includeLayers":false}))
-        .await;
-    match config {
-        Ok(result) => {
-            let c = &result["config"];
-            let profile_model = c["profile"]
-                .as_str()
-                .and_then(|p| c["profiles"][p]["model"].as_str());
-            if let Some(model) = profile_model.or_else(|| c["model"].as_str()) {
-                for entry in &mut models {
-                    entry.is_default = entry.id == model;
-                }
-            }
-        }
-        Err(_) => {
-            // Older Codex builds can still list explicitly selectable models.
-            for entry in &mut models {
-                entry.is_default = false;
-            }
-        }
+    // A temporary thread resolves the same profile as a new conversation,
+    // including models outside the catalog. It never starts a model turn.
+    let defaults = rpc
+        .setup_call(7, "thread/start", json!({"cwd":cwd,"ephemeral":true}))
+        .await
+        .ok()
+        .map(|thread| ChatModelDefaults {
+            model: thread["model"].as_str().map(str::to_owned),
+            reasoning_effort: thread["reasoningEffort"].as_str().map(str::to_owned),
+            service_tier: thread["serviceTier"].as_str().map(str::to_owned),
+            sandbox: thread["sandbox"]["type"].as_str().map(str::to_owned),
+            approval_policy: thread["approvalPolicy"].as_str().map(str::to_owned),
+        });
+    for entry in &mut models {
+        entry.is_default =
+            defaults.as_ref().and_then(|d| d.model.as_deref()) == Some(entry.id.as_str());
     }
+    let event = ChatEvent::Models { models, defaults };
     ensure!(
-        serde_json::to_vec(&models)?.len() < ergent_protocol::MAX_MESSAGE - 1024,
+        serde_json::to_vec(&event)?.len() < ergent_protocol::MAX_MESSAGE - 1024,
         "Codex 模型列表超过传输上限"
     );
-    Ok(models)
+    Ok(event)
 }
 
 pub(super) fn needs_defaults(settings: &ChatSettings, resuming: bool) -> bool {

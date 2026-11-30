@@ -53,13 +53,16 @@ import { DeviceManager } from "./DeviceManager";
 import { DeviceTerminals } from "./DeviceTerminals";
 import { DeviceChats } from "./DeviceChats";
 import { CodexLibrary } from "./CodexLibrary";
-import { ChatSettingsFields } from "./ChatSettings";
+import { NewChatDialog, type NewChatRequest } from "./NewChatDialog";
+import { rememberChatSettings } from "./chat-preferences";
 import { DeviceMenu } from "./DeviceMenu";
-import { ChatView } from "./ChatView";
+import { ChatView, type InitialChatDraft } from "./ChatView";
 import {
   useChats,
-  deviceDefaults,
-  type ChatSettings,
+  providerNames,
+  usesAppServer,
+  type AppServerProvider,
+  type ChatProvider,
   type ChatSummary,
 } from "./chats";
 import { ModalDialog } from "./ModalDialog";
@@ -156,13 +159,20 @@ function App() {
   const [sidebarSection, setSidebarSection] = useState<"chats" | "terminals">(
     "terminals",
   );
-  const [libraryId, setLibraryId] = useState<string | null>(null);
+  const [library, setLibrary] = useState<{
+    machineId: string;
+    provider: AppServerProvider;
+  } | null>(null);
   const [chatManagerId, setChatManagerId] = useState<string | null>(null);
   const [dismissedChatNotices, setDismissedChatNotices] = useState<string[]>(
     [],
   );
-  const [newChatSettings, setNewChatSettings] =
-    useState<ChatSettings>(deviceDefaults);
+  const [chatLocation, setChatLocation] = useState<{
+    machineId: string;
+    cwd?: string;
+    provider?: ChatProvider;
+  }>();
+  const firstMessages = useRef(new Map<string, InitialChatDraft>());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [terminalListMachineId, setTerminalListMachineId] = useState<
@@ -234,14 +244,13 @@ function App() {
     add: addChat,
     observe: observeChat,
     listError,
-    libraryDevices,
+    capabilities,
   } = useChats(user, machineIds);
   const activeChat = chats.find(
     (chat) =>
       selected === `chat/${chat.id}` &&
       machines.some((m) => m.id === chat.machineId && !m.revoked),
   );
-  const createChatKey = useRef("");
   const selectWorkspace = (id: string | null) => {
     if (id) setSidebarSection(id.startsWith("chat/") ? "chats" : "terminals");
     setSelected(id);
@@ -305,6 +314,7 @@ function App() {
   const createdSessions = useRef(new CreatedSessions());
   useEffect(() => {
     createdSessions.current = new CreatedSessions();
+    firstMessages.current.clear();
     removedMachines.current = new Set();
     setCollapsedMachines(new Set());
     if (!user) return;
@@ -519,24 +529,23 @@ function App() {
     setNavOpen(false);
     setModal("create");
   };
-  const newChat = (m?: MachineInfo, cwd?: string) => {
+  const newChat = (m?: MachineInfo, cwd?: string, provider?: ChatProvider) => {
     const target = m ?? (machine?.online ? machine : online[0]);
     if (!target?.online) return;
-    setMachineId(target.id);
-    setNewChatSettings(deviceDefaults);
-    setCwd(cwd ?? target.defaultCwd);
-    const titles = new Set(
-      chats.filter((c) => c.machineId === target.id).map((c) => c.title),
-    );
-    let number = 1;
-    while (titles.has(`Codex ${number}`)) number++;
-    setTitle(`Codex ${number}`);
-    createChatKey.current = randomId();
+    setChatLocation({ machineId: target.id, cwd, provider });
     setError("");
     setNavOpen(false);
     setModal("create-chat");
   };
-  const createChat = () =>
+  const createChat = ({
+    machineId,
+    cwd,
+    title,
+    provider,
+    settings,
+    createKey,
+    draft,
+  }: NewChatRequest) =>
     act(async () => {
       const tracker = createdSessions.current;
       const chat = await api<ChatSummary>(
@@ -545,20 +554,27 @@ function App() {
         {
           title: normalizeName(title),
           cwd,
-          ...(newChatSettings.model ? { model: newChatSettings.model } : {}),
-          ...(newChatSettings.reasoningEffort
-            ? { reasoningEffort: newChatSettings.reasoningEffort }
+          ...(provider !== "codex" ? { provider } : {}),
+          ...(settings.model ? { model: settings.model } : {}),
+          ...(settings.reasoningEffort
+            ? { reasoningEffort: settings.reasoningEffort }
             : {}),
-          ...(newChatSettings.serviceTier
-            ? { serviceTier: newChatSettings.serviceTier }
+          ...(settings.serviceTier
+            ? { serviceTier: settings.serviceTier }
             : {}),
-          ...(newChatSettings.permissionMode !== "default"
-            ? { permissionMode: newChatSettings.permissionMode }
+          ...(settings.permissionMode !== "default"
+            ? { permissionMode: settings.permissionMode }
+            : {}),
+          ...(settings.providerMode
+            ? { providerMode: settings.providerMode }
             : {}),
         },
-        createChatKey.current,
+        createKey,
       );
       if (tracker !== createdSessions.current) return;
+      if (user)
+        rememberChatSettings(user, machineId, provider, cwd, settings, true);
+      if (draft) firstMessages.current.set(chat.id, draft);
       addChat(chat);
       setCollapsedMachines((items) => {
         const next = new Set(items);
@@ -570,7 +586,7 @@ function App() {
       selectWorkspace(`chat/${chat.id}`);
     });
   const libraryMachine = machines.find(
-    (m) => m.id === libraryId && m.online && !m.revoked,
+    (m) => m.id === library?.machineId && m.online && !m.revoked,
   );
   const chatManagerMachine = machines.find(
     (m) => m.id === chatManagerId && !m.revoked,
@@ -1001,18 +1017,27 @@ function App() {
                     ))}
                 {sidebarSection === "chats" &&
                   m.online &&
-                  libraryDevices.has(m.id) && (
-                    <button
-                      className="manage-chats-link"
-                      onClick={() => {
-                        setLibraryId(m.id);
-                        setNavOpen(false);
-                      }}
-                    >
-                      <FolderOpen size={15} />
-                      {t("本机 Codex 项目")}
-                    </button>
-                  )}
+                  capabilities.get(m.id)?.codexLibrary &&
+                  (
+                    capabilities.get(m.id)?.providers ??
+                    (["codex"] as ChatProvider[])
+                  )
+                    .filter(usesAppServer)
+                    .map((provider) => (
+                      <button
+                        key={provider}
+                        className="manage-chats-link"
+                        onClick={() => {
+                          setLibrary({ machineId: m.id, provider });
+                          setNavOpen(false);
+                        }}
+                      >
+                        <FolderOpen size={15} />
+                        {t("本机 {tool} 项目", {
+                          tool: providerNames[provider],
+                        })}
+                      </button>
+                    ))}
                 {sidebarSection === "chats" &&
                   chats
                     .filter((chat) => chat.machineId === m.id)
@@ -1024,12 +1049,12 @@ function App() {
                           if (
                             chat.nativeThreadId &&
                             m.online &&
-                            libraryDevices.has(m.id) &&
+                            capabilities.get(m.id)?.codexLibrary &&
                             chat.id !== activeChat?.id
                           ) {
                             void act(async () => {
                               const refreshed = await api<ChatSummary>(
-                                `/machines/${m.id}/codex/threads/${chat.nativeThreadId}`,
+                                `/machines/${m.id}/${chat.provider ?? "codex"}/threads/${chat.nativeThreadId}`,
                                 "POST",
                               );
                               addChat(refreshed);
@@ -1061,7 +1086,8 @@ function App() {
                                   ? "等待回答"
                                   : chat.status === "running"
                                     ? "执行中"
-                                    : (chat.model ?? "Codex"),
+                                    : (chat.model ??
+                                      providerNames[chat.provider ?? "codex"]),
                             )}
                           </small>
                         </div>
@@ -1201,11 +1227,37 @@ function App() {
             key={activeChat.id}
             initial={activeChat}
             online={!!machine?.online && connected}
-            onUpdate={addChat}
+            initialDraft={firstMessages.current.get(activeChat.id)}
+            onDraftChange={(draft) => {
+              firstMessages.current.set(activeChat.id, draft);
+            }}
+            onDraftSent={(requestId) => {
+              if (
+                firstMessages.current.get(activeChat.id)?.requestId ===
+                requestId
+              )
+                firstMessages.current.delete(activeChat.id);
+            }}
+            onUpdate={(updated) => {
+              addChat(updated);
+              rememberChatSettings(
+                user,
+                updated.machineId,
+                updated.provider ?? "codex",
+                updated.cwd,
+                {
+                  model: updated.model ?? null,
+                  reasoningEffort: updated.reasoningEffort ?? null,
+                  serviceTier: updated.serviceTier ?? null,
+                  permissionMode: updated.permissionMode ?? "default",
+                  providerMode: updated.providerMode ?? null,
+                },
+              );
+            }}
             onSnapshot={observeChat}
             onNewChat={
               machine?.online && connected
-                ? (cwd) => newChat(machine, cwd)
+                ? (cwd) => newChat(machine, cwd, activeChat.provider)
                 : undefined
             }
             onResumeChat={machine ? () => openChatManager(machine) : undefined}
@@ -1640,15 +1692,16 @@ function App() {
           ))}
         </aside>
       )}
-      {libraryMachine && (
+      {libraryMachine && library && (
         <CodexLibrary
-          key={libraryMachine.id}
+          key={`${libraryMachine.id}/${library.provider}`}
+          provider={library.provider}
           machine={libraryMachine}
-          onClose={() => setLibraryId(null)}
+          onClose={() => setLibrary(null)}
           onOpen={(chat) => {
             addChat(chat);
             selectWorkspace(`chat/${chat.id}`);
-            setLibraryId(null);
+            setLibrary(null);
             setNavOpen(false);
           }}
         />
@@ -1717,7 +1770,23 @@ function App() {
           onRemove={confirmRemoveMachine}
         />
       )}
-      {modal && (
+      {modal === "create-chat" && chatLocation && (
+        <NewChatDialog
+          user={user}
+          machines={online}
+          capabilities={capabilities}
+          chats={chats}
+          initial={chatLocation}
+          error={error}
+          busy={busy}
+          onCreate={createChat}
+          onClose={() => {
+            setModal(null);
+            setError("");
+          }}
+        />
+      )}
+      {modal && modal !== "create-chat" && (
         <ModalDialog
           className="modal"
           labelledBy="modal-title"
@@ -1733,17 +1802,15 @@ function App() {
         >
           <div className="modal-heading">
             <h2 id="modal-title">
-              {modal === "create-chat"
-                ? t("新建会话")
-                : modal === "create"
-                  ? t("新建终端")
-                  : modal === "terminal-rename"
-                    ? t("重命名终端")
-                    : modal === "rename"
-                      ? t("重命名设备")
-                      : modal === "remove"
-                        ? t("移除「{name}」？", { name: deviceName })
-                        : t("接入设备")}
+              {modal === "create"
+                ? t("新建终端")
+                : modal === "terminal-rename"
+                  ? t("重命名终端")
+                  : modal === "rename"
+                    ? t("重命名设备")
+                    : modal === "remove"
+                      ? t("移除「{name}」？", { name: deviceName })
+                      : t("接入设备")}
             </h2>
             <button
               aria-label={t("关闭弹窗")}
@@ -1866,11 +1933,11 @@ function App() {
                 {t("保存名称")}
               </button>
             </form>
-          ) : modal === "create" || modal === "create-chat" ? (
+          ) : modal === "create" ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void (modal === "create-chat" ? createChat() : create());
+                void create();
               }}
             >
               <label>
@@ -1878,9 +1945,7 @@ function App() {
                 <select
                   value={machineId}
                   onChange={(e) => {
-                    createChatKey.current = randomId();
                     setMachineId(e.target.value);
-                    setNewChatSettings(deviceDefaults);
                     setCwd(
                       machines.find((m) => m.id === e.target.value)
                         ?.defaultCwd || "",
@@ -1895,11 +1960,10 @@ function App() {
                 </select>
               </label>
               <label>
-                {t(modal === "create-chat" ? "会话名称" : "终端名称")}
+                {t("终端名称")}
                 <input
                   value={title}
                   onChange={(e) => {
-                    createChatKey.current = randomId();
                     setTitle(e.target.value);
                     e.target.setCustomValidity(
                       t(nameValidationMessage(e.target.value)),
@@ -1912,27 +1976,13 @@ function App() {
                 {t("设备上的工作目录")}
                 <input
                   value={cwd}
-                  onChange={(e) => {
-                    createChatKey.current = randomId();
-                    setCwd(e.target.value);
-                  }}
+                  onChange={(e) => setCwd(e.target.value)}
                   placeholder="/home/me/project"
                   required
                 />
               </label>
-              {modal === "create-chat" && (
-                <ChatSettingsFields
-                  machineId={machineId}
-                  cwd={cwd}
-                  value={newChatSettings}
-                  onChange={(next) => {
-                    setNewChatSettings(next);
-                    createChatKey.current = randomId();
-                  }}
-                />
-              )}
               <button className="primary full" disabled={busy}>
-                {t(modal === "create-chat" ? "创建会话" : "创建并连接")}
+                {t("创建并连接")}
                 <ArrowRight size={17} />
               </button>
             </form>

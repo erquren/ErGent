@@ -1,9 +1,13 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import type { ChatEvent, ChatSummary } from "../../apps/web/src/chats";
 
-async function mockChatWorkspace(page: Page, title = "") {
+async function mockChatWorkspace(
+  page: Page,
+  title = "",
+  secondMachine = false,
+) {
   const origin = "http://chat.ergent.test";
   const dist = resolve("apps/web/dist");
   const machine = {
@@ -24,6 +28,7 @@ async function mockChatWorkspace(page: Page, title = "") {
     canSend: true,
     advanced: true,
     permissionMode: "default",
+    permissionControls: true,
   };
   const events: ChatEvent[] = [];
   const sent: {
@@ -35,6 +40,8 @@ async function mockChatWorkspace(page: Page, title = "") {
   const receivedActions: { path: string; body: unknown }[] = [];
   const api = {
     legacyModels: false,
+    creates: [] as Record<string, unknown>[],
+    modelTools: [] as string[],
     lastSettings: {} as Record<string, unknown>,
     steerText: "",
   };
@@ -51,7 +58,20 @@ async function mockChatWorkspace(page: Page, title = "") {
           dataBase64: Buffer.from(
             JSON.stringify({
               type: "inventory.sync",
-              payload: { machines: [machine], sessions: [] },
+              payload: {
+                machines: secondMachine
+                  ? [
+                      machine,
+                      {
+                        ...machine,
+                        id: "laptop",
+                        name: "Work laptop",
+                        defaultCwd: "/work",
+                      },
+                    ]
+                  : [machine],
+                sessions: [],
+              },
             }),
           ).toString("base64"),
         },
@@ -60,22 +80,62 @@ async function mockChatWorkspace(page: Page, title = "") {
   });
   await page.route(origin + "/**", async (route) => {
     const url = new URL(route.request().url());
-    const path = url.pathname;
+    const path = secondMachine
+      ? url.pathname.replace("/machines/laptop/", "/machines/mini/")
+      : url.pathname;
     const send = (data: unknown) => route.fulfill({ json: { data } });
     if (path.endsWith("/auth/setup")) return send({ required: false });
     if (path.endsWith("/auth/csrf")) return send({ csrfToken: "test" });
     if (path.endsWith("/auth/me")) return send({ username: "tester" });
     if (path === imagePath)
       return route.fulfill({ body: icon, contentType: "image/png" });
+    if (path === "/api/v1/machines/mini/chat-models")
+      api.modelTools.push(url.searchParams.get("provider") ?? "codex");
     if (path === "/api/v1/machines/mini/chat-models" && api.legacyModels)
       return send({
         advanced: true,
         models: [{ id: "gpt-5.4", displayName: "Gpt-5.4" }],
       });
+    if (path === "/api/v1/machines/mini/chat-permissions") {
+      const tool = url.searchParams.get("provider");
+      expect(url.searchParams.get("cwd")).toBeTruthy();
+      if (tool === "claude")
+        return send({
+          currentMode: null,
+          modes: [{ id: "plan", label: "Plan only" }],
+        });
+      if (tool === "antigravity")
+        return send({
+          currentMode: "default",
+          modes: [
+            { id: "default", label: "Standard" },
+            { id: "accept-edits", label: "Accept edits" },
+          ],
+        });
+      return send({
+        currentMode: "onRequest",
+        modes: [
+          { id: "default", label: "Device default" },
+          { id: "onRequest", label: "按需审批" },
+          { id: "alwaysAllow", label: "Always allow in workspace" },
+          { id: "fullAccess", label: "Full access" },
+        ],
+      });
+    }
     if (path === "/api/v1/machines/mini/chat-models")
       return send({
         advanced: true,
         inferenceControls: true,
+        defaults: {
+          model: "gpt-5.4",
+          reasoningEffort: "medium",
+          sandbox: "workspaceWrite",
+          approvalPolicy: "on-request",
+          serviceTier:
+            url.pathname.includes("/mini/") && !url.searchParams.has("provider")
+              ? "priority"
+              : "default",
+        },
         models: [
           {
             id: "gpt-5.4",
@@ -96,13 +156,19 @@ async function mockChatWorkspace(page: Page, title = "") {
     if (path === "/api/v1/machines/mini/chats") {
       if (route.request().method() === "GET")
         return send({
+          providers: ["codex", "ercode", "antigravity", "claude"],
+          permissionControls: chat.permissionControls,
           items:
-            chat.title && !!chat.archived === url.searchParams.has("archived")
+            chat.title &&
+            url.pathname.includes("/mini/") &&
+            !!chat.archived === url.searchParams.has("archived")
               ? [chat]
               : [],
         });
       if (route.request().method() === "POST") {
-        Object.assign(chat, route.request().postDataJSON());
+        const body = route.request().postDataJSON();
+        api.creates.push(body);
+        Object.assign(chat, body);
         return send(chat);
       }
     }
@@ -212,6 +278,279 @@ async function mockChatWorkspace(page: Page, title = "") {
   return { origin, chat, sent, receivedActions, icon, events, api };
 }
 
+function choice(panel: Locator, group: string, name: string | RegExp) {
+  return panel
+    .getByRole("group", { name: group, exact: true })
+    .getByRole("button", { name, exact: true });
+}
+
+test("ErCode uses its own model catalog and keeps the selected model on create", async ({
+  page,
+}) => {
+  const { origin, chat, api } = await mockChatWorkspace(page);
+  await page.goto(origin);
+  await page
+    .locator(".overview")
+    .getByRole("button", { name: "新建会话" })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "新建会话" });
+  await dialog.getByRole("button", { name: "会话位置" }).click();
+  await dialog.getByLabel("会话工具").selectOption("ercode");
+  await dialog.getByRole("button", { name: "模型与思考强度" }).click();
+  const models = page.getByRole("dialog", {
+    name: "模型与思考强度",
+    exact: true,
+  });
+  await choice(models, "模型", /other model/i).click();
+  await models.getByRole("button", { name: "完成" }).click();
+  await dialog.getByRole("button", { name: "执行权限" }).click();
+  const permissions = page.getByRole("dialog", {
+    name: "执行权限",
+    exact: true,
+  });
+  await expect(
+    permissions.getByText("此目录的设备默认权限：按需审批"),
+  ).toBeVisible();
+  await choice(permissions, "执行权限", /完全访问/).click();
+  await expect(permissions).toBeHidden();
+  await dialog.getByRole("button", { name: "创建会话" }).click();
+  await expect(page.getByText("和 ErCode 开始对话")).toBeVisible();
+  expect(chat.provider).toBe("ercode");
+  expect(api.modelTools).toContain("ercode");
+  expect(chat.model).toBe("other-model");
+  expect(chat.permissionMode).toBe("fullAccess");
+  const composer = page.locator(".chat-composer");
+  await expect(
+    composer.getByRole("button", { name: "执行权限" }),
+  ).toContainText("完全访问");
+  await expect(
+    composer.getByRole("button", { name: "模型与思考强度" }),
+  ).toContainText(/other[ -]model/i);
+});
+
+test("a new draft sends its first attachment and reuses the last choices for the same device and tool", async ({
+  page,
+}) => {
+  const { origin, chat, icon, sent, api } = await mockChatWorkspace(
+    page,
+    "",
+    true,
+  );
+  chat.status = "creating";
+  chat.canSend = false;
+  await page.goto(origin);
+  await page
+    .locator(".overview")
+    .getByRole("button", { name: "新建会话" })
+    .first()
+    .click();
+  const draft = page.getByRole("dialog", { name: "新建会话" });
+  const location = draft.getByRole("button", { name: "会话位置" });
+  const model = draft.getByRole("button", { name: "模型与思考强度" });
+  const permission = draft.getByRole("button", { name: "执行权限" });
+  await expect(draft.getByRole("combobox")).toHaveCount(0);
+  await expect(model).toContainText(/gpt-5\.4/i);
+  await expect(model).toContainText("中");
+  await expect(permission).toContainText("按需审批");
+  await expect(model.getByRole("img", { name: "Fast" })).toBeVisible();
+  await model.click();
+  const models = page.getByRole("dialog", {
+    name: "模型与思考强度",
+    exact: true,
+  });
+  await choice(models, "模型", /gpt-5\.4/i).click();
+  await choice(models, "思考强度", "极高").click();
+  await choice(models, "响应速度", "Fast").click();
+  await models.getByRole("button", { name: "完成" }).click();
+  await permission.click();
+  await choice(
+    page.getByRole("dialog", { name: "执行权限", exact: true }),
+    "执行权限",
+    /完全访问/,
+  ).click();
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    draft.getByRole("button", { name: "添加文件" }).click(),
+  ]);
+  await chooser.setFiles({
+    name: "draft.png",
+    mimeType: "image/png",
+    buffer: icon,
+  });
+  await expect(draft.getByRole("img", { name: "draft.png" })).toBeVisible();
+  await draft
+    .getByRole("textbox", { name: "消息", exact: true })
+    .fill("Describe the attached icon");
+  await draft.getByRole("button", { name: "发送消息" }).click();
+  await expect(
+    page
+      .locator(".chat-composer")
+      .getByRole("textbox", { name: "消息", exact: true }),
+  ).toHaveValue("Describe the attached icon");
+  expect(sent).toHaveLength(0);
+  chat.status = "idle";
+  chat.canSend = true;
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].text).toBe("Describe the attached icon");
+  expect(sent[0].images).toEqual([
+    "data:image/png;base64," + icon.toString("base64"),
+  ]);
+  expect(api.creates).toHaveLength(1);
+  await page.reload();
+  const input = page
+    .locator(".chat-composer")
+    .getByRole("textbox", { name: "消息", exact: true });
+  await input.fill("/new");
+  await input.press("Enter");
+  await expect(draft).toBeVisible();
+  await expect(model).toContainText("极高");
+  await expect(model.getByRole("img", { name: "Fast" })).toBeVisible();
+  await expect(permission).toContainText("完全访问");
+  await location.click();
+  const provider = draft.getByLabel("会话工具");
+  await provider.selectOption("ercode");
+  await expect(model.getByRole("img", { name: "Fast" })).toHaveCount(0);
+  await expect(permission).not.toContainText("完全访问");
+  await provider.selectOption("codex");
+  await expect(permission).toContainText("完全访问");
+  const device = draft.getByRole("combobox", { name: "设备", exact: true });
+  await device.selectOption("laptop");
+  await expect(model.getByRole("img", { name: "Fast" })).toHaveCount(0);
+  await expect(permission).not.toContainText("完全访问");
+  await device.selectOption("mini");
+  await expect(permission).toContainText("完全访问");
+  await draft.getByRole("button", { name: "创建会话" }).click();
+  await expect.poll(() => api.creates.length).toBe(2);
+  expect(api.creates[1]).toMatchObject({
+    model: "gpt-5.4",
+    reasoningEffort: "xhigh",
+    serviceTier: "fast",
+    permissionMode: "fullAccess",
+  });
+  expect(sent).toHaveLength(1);
+});
+
+test("a rejected first turn remains editable when returning to the chat and retries once with the same request ID", async ({
+  page,
+}) => {
+  const { origin, chat, sent } = await mockChatWorkspace(page);
+  const other = { ...chat, id: "chat-2", title: "Another chat" };
+  await page.route("**/machines/mini/chats*", (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill({
+      json: {
+        data: {
+          permissionControls: true,
+          items: chat.title ? [other, chat] : [other],
+        },
+      },
+    });
+  });
+  await page.route("**/chats/chat-2?*", (route) =>
+    route.fulfill({
+      json: { data: { chat: other, events: [], hasMore: false } },
+    }),
+  );
+  let attempts = 0;
+  let firstId = "";
+  await page.route("**/chats/chat-1/turn", (route) => {
+    if (++attempts > 1) return route.fallback();
+    firstId = route.request().postDataJSON().requestId;
+    return route.fulfill({
+      status: 503,
+      json: { error: { message: "Turn temporarily unavailable" } },
+    });
+  });
+  await page.goto(origin);
+  await page
+    .locator(".overview")
+    .getByRole("button", { name: "新建会话" })
+    .click();
+  const draft = page.getByRole("dialog", { name: "新建会话" });
+  await draft
+    .getByRole("textbox", { name: "消息" })
+    .fill("Try this first message");
+  await draft.getByRole("button", { name: "发送消息" }).click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Turn temporarily unavailable",
+  );
+  await page.locator(".session-card").filter({ hasText: other.title }).click();
+  await expect(page.locator(".chat-page h1")).toHaveText(other.title);
+  await page.locator(".session-card").filter({ hasText: chat.title }).click();
+  const input = page
+    .locator(".chat-composer")
+    .getByRole("textbox", { name: "消息" });
+  await expect(input).toHaveValue("Try this first message");
+  const send = page
+    .locator(".chat-composer")
+    .getByRole("button", { name: "发送消息" });
+  await expect(send).toBeEnabled();
+  expect(attempts).toBe(1);
+  await send.click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].requestId).toBe(firstId);
+  expect(attempts).toBe(2);
+});
+
+for (const [provider, name] of [
+  ["antigravity", "Google Antigravity"],
+  ["claude", "Claude Code"],
+]) {
+  test(`creates and reopens a ${name} conversation`, async ({ page }) => {
+    const { origin, chat } = await mockChatWorkspace(page);
+    await page.goto(origin);
+    await page
+      .locator(".overview")
+      .getByRole("button", { name: "新建会话" })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "新建会话" });
+    await dialog.getByRole("button", { name: "会话位置" }).click();
+    await dialog.getByLabel("会话工具").selectOption(provider);
+    await expect(dialog.getByLabel("会话名称")).toHaveValue(name + " 1");
+    await expect(
+      dialog.getByRole("button", { name: "模型与思考强度" }),
+    ).toHaveCount(0);
+    await dialog.getByRole("button", { name: "执行权限" }).click();
+    const permissions = page.getByRole("dialog", {
+      name: "执行权限",
+      exact: true,
+    });
+    const mode = provider === "claude" ? "plan" : "accept-edits";
+    const modeName =
+      provider === "claude" ? "Plan only" : /^(Accept edits|自动接受编辑)$/i;
+    await expect(
+      permissions.getByText(
+        provider === "claude"
+          ? "此工具未报告此目录的默认权限。"
+          : "此目录的设备默认权限：标准",
+      ),
+    ).toBeVisible();
+    await choice(permissions, "执行权限", modeName).click();
+    await expect(permissions).toBeHidden();
+    await dialog.getByRole("button", { name: "创建会话" }).click();
+    await expect(page.getByText(`和 ${name} 开始对话`)).toBeVisible();
+    expect(chat.provider).toBe(provider);
+    expect(chat.providerMode).toBe(mode);
+    await page.getByLabel("消息", { exact: true }).fill("hello");
+    await page.getByRole("button", { name: "发送消息" }).click();
+    await expect(page.locator(".from-agent .chat-author")).toHaveText(name);
+    await page.reload();
+    await page
+      .locator(".session-card")
+      .filter({ hasText: name + " 1" })
+      .click();
+    await expect(page.locator(".from-agent .chat-author")).toHaveText(name);
+    await page.getByRole("button", { name: "执行权限" }).click();
+    await expect(choice(permissions, "执行权限", modeName)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await choice(permissions, "执行权限", "设备默认").click();
+    await expect(permissions).toBeHidden();
+    expect(chat.providerMode).toBeNull();
+  });
+}
+
 test("mobile chat sends photos, reads replies and returns to the same conversation", async ({
   page,
 }) => {
@@ -225,45 +564,96 @@ test("mobile chat sends photos, reads replies and returns to the same conversati
   ).toBeVisible();
   await overview.getByRole("button", { name: "新建会话" }).click();
   const dialog = page.getByRole("dialog", { name: "新建会话" });
+  await dialog.getByRole("button", { name: "会话位置" }).click();
   await dialog.getByLabel("会话名称").fill("图标适配");
-  const modelSelect = dialog.getByLabel("模型", { exact: true });
-  const effort = dialog.getByLabel("思考强度");
-  const speed = dialog.getByLabel("响应速度");
-  await effort.selectOption({ label: "极高" });
-  await speed.selectOption({ label: "Fast" });
-  await modelSelect.selectOption("other-model");
-  await expect(effort).toHaveValue("");
-  await expect(effort.locator("option")).toHaveText(["设备默认", "低", "超高"]);
-  await expect(speed.locator("option")).toHaveText(["设备默认", "标准"]);
-  await expect(speed).toHaveValue("");
-  await speed.selectOption("default");
-  await expect(dialog.getByText("此模型未提供 Fast。")).toBeVisible();
-  await modelSelect.selectOption({ label: "GPT-5.4" });
-  await expect(modelSelect).toHaveValue("gpt-5.4");
-  await expect(speed).toHaveValue("default");
-  await expect(effort.locator("option")).toHaveText([
+  await dialog.getByRole("button", { name: "模型与思考强度" }).click();
+  const settings = page.getByRole("dialog", {
+    name: "模型与思考强度",
+    exact: true,
+  });
+  const effort = settings.getByRole("group", { name: "思考强度" });
+  const speed = settings.getByRole("group", { name: "响应速度" });
+  await choice(settings, "思考强度", "极高").click();
+  await choice(settings, "响应速度", "Fast").click();
+  await choice(settings, "模型", /other model/i).click();
+  await expect(choice(settings, "思考强度", "设备默认")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(effort.getByRole("button")).toHaveText([
     "设备默认",
     "低",
-    "中（模型默认）",
+    "超高",
+  ]);
+  await expect(speed.getByRole("button")).toHaveText(["设备默认", "标准"]);
+  await expect(choice(settings, "响应速度", "设备默认")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await choice(settings, "响应速度", "标准").click();
+  await choice(settings, "模型", /gpt-5\.4/i).click();
+  await expect(choice(settings, "响应速度", "标准")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(effort.getByRole("button")).toHaveText([
+    "设备默认",
+    "低",
+    "中",
     "高",
     "极高",
   ]);
-  await effort.selectOption({ label: "极高" });
-  await speed.selectOption("fast");
-  await dialog.getByLabel("执行权限").selectOption("alwaysAllow");
-  await expect(dialog.getByText(/超出沙盒的操作会被阻止/)).toBeVisible();
+  await choice(settings, "思考强度", "极高").click();
+  await choice(settings, "响应速度", "Fast").click();
+  await settings.getByRole("button", { name: "完成" }).click();
+  await dialog.getByRole("button", { name: "执行权限" }).click();
+  const permissionPanel = page.getByRole("dialog", {
+    name: "执行权限",
+    exact: true,
+  });
+  await choice(permissionPanel, "执行权限", "工作区内总是允许").click();
+  await expect(permissionPanel).toBeHidden();
   await dialog.getByRole("button", { name: "创建会话" }).click();
   const composer = page.locator(".chat-composer");
   await expect(composer).toBeVisible();
-  await expect(composer.getByText("GPT-5.4", { exact: true })).toBeVisible();
   await expect(
-    composer.getByText("极高 · Fast · 工作区内总是允许"),
-  ).toBeVisible();
+    composer.getByRole("button", { name: "模型与思考强度" }),
+  ).toContainText(/gpt-5\.4/i);
+  await expect(
+    composer.getByRole("button", { name: "模型与思考强度" }),
+  ).toContainText("极高");
+  await expect(composer.getByRole("img", { name: "Fast" })).toBeVisible();
+  await expect(
+    composer.getByRole("button", { name: "执行权限" }),
+  ).toContainText("工作区内总是允许");
   expect(chat.reasoningEffort).toBe("xhigh");
   expect(chat.serviceTier).toBe("fast");
   await expect(page.locator(".terminal-canvas")).toHaveCount(0);
+  const attachment = composer.getByRole("button", { name: "添加文件" });
+  const permissions = composer.getByRole("button", { name: "执行权限" });
+  const model = composer.getByRole("button", { name: "模型与思考强度" });
+  const send = composer.getByRole("button", { name: "发送消息" });
+  const boxes = await Promise.all(
+    [attachment, permissions, model, send].map((button) =>
+      button.boundingBox(),
+    ),
+  );
+  for (let n = 1; n < boxes.length; n++) {
+    const previous = boxes[n - 1]!;
+    const current = boxes[n]!;
+    expect(previous.x + previous.width).toBeLessThanOrEqual(current.x + 1);
+    expect(
+      Math.abs(
+        previous.y + previous.height / 2 - current.y - current.height / 2,
+      ),
+    ).toBeLessThan(5);
+  }
   const picker = composer.locator("input[type=file]");
-  await picker.setInputFiles({
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    attachment.click(),
+  ]);
+  await chooser.setFiles({
     name: "phone.heic",
     mimeType: "image/heic",
     buffer: Buffer.from("undecodable"),
@@ -322,12 +712,17 @@ test("mobile chat sends photos, reads replies and returns to the same conversati
   await page.reload();
   await expect(page.locator(".chat-message.from-agent")).toBeVisible();
   await expect(page.getByRole("button", { name: "添加文件" })).toBeInViewport();
-  await page.getByRole("button", { name: "会话设置" }).click();
-  const settings = page.getByRole("dialog", { name: "会话设置" });
-  await expect(settings.getByLabel("执行权限")).toHaveValue("alwaysAllow");
-  await expect(settings.getByLabel("思考强度")).toHaveValue("xhigh");
-  await expect(settings.getByLabel("响应速度")).toHaveValue("fast");
-  await settings.getByLabel("思考强度").selectOption("high");
+  await model.click();
+  await expect(choice(settings, "思考强度", "极高")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(choice(settings, "响应速度", "Fast")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await choice(settings, "思考强度", "高").click();
+  await expect.poll(() => chat.reasoningEffort).toBe("high");
   if (process.env.ERGENT_ADVANCED_SCREENSHOTS) {
     const folder = resolve(process.env.ERGENT_ADVANCED_SCREENSHOTS);
     mkdirSync(folder, { recursive: true });
@@ -335,27 +730,31 @@ test("mobile chat sends photos, reads replies and returns to the same conversati
       path: resolve(folder, "model-inference-settings-zh.png"),
     });
   }
-  await settings.getByLabel("思考强度").selectOption("");
-  await settings.getByLabel("响应速度").selectOption({ label: "标准" });
-  await settings.getByLabel("执行权限").selectOption("onRequest");
-  await settings.getByRole("button", { name: "保存设置" }).click();
-  await expect(composer.getByText("按需审批")).toBeVisible();
+  await choice(settings, "思考强度", "设备默认").click();
+  await choice(settings, "响应速度", "标准").click();
+  await settings.getByRole("button", { name: "完成" }).click();
+  await expect(composer.getByRole("img", { name: "Fast" })).toHaveCount(0);
+  await permissions.click();
+  await expect(
+    choice(permissionPanel, "执行权限", "工作区内总是允许"),
+  ).toHaveAttribute("aria-pressed", "true");
+  await choice(permissionPanel, "执行权限", "按需审批").click();
+  await expect(permissions).toContainText("按需审批");
   expect(chat.reasoningEffort).toBeNull();
   expect(chat.serviceTier).toBe("default");
-  await composer.getByRole("button", { name: "会话设置" }).click();
-  await settings.getByLabel("响应速度").selectOption("");
-  await settings.getByRole("button", { name: "保存设置" }).click();
-  await expect(composer.getByText("按需审批", { exact: true })).toBeVisible();
+  await model.click();
+  await choice(settings, "响应速度", "设备默认").click();
+  await settings.getByRole("button", { name: "完成" }).click();
   expect(chat.serviceTier).toBeNull();
   api.legacyModels = true;
-  await composer.getByRole("button", { name: "会话设置" }).click();
+  await page.reload();
+  await model.click();
   await expect(
     settings.getByText("更新设备 Agent 后可选择思考强度和 Fast。"),
   ).toBeVisible();
-  await expect(settings.getByLabel("思考强度")).toBeDisabled();
-  await expect(settings.getByLabel("响应速度")).toBeDisabled();
-  await settings.getByRole("button", { name: "保存设置" }).click();
-  await expect(settings).toBeHidden();
+  await expect(choice(settings, "响应速度", "Fast")).toHaveCount(0);
+  await choice(settings, "模型", "设备默认").click();
+  await settings.getByRole("button", { name: "完成" }).click();
   expect(api.lastSettings).not.toHaveProperty("reasoningEffort");
   expect(api.lastSettings).not.toHaveProperty("serviceTier");
   api.legacyModels = false;
@@ -450,6 +849,161 @@ test("mobile chat sends photos, reads replies and returns to the same conversati
   ).toBeVisible();
 });
 
+test("older agents can restore an existing full-access chat to device defaults", async ({
+  page,
+}) => {
+  const { origin, chat } = await mockChatWorkspace(page, "Existing chat");
+  Object.assign(chat, {
+    permissionControls: false,
+    permissionMode: "fullAccess",
+  });
+  await page.addInitScript(() =>
+    sessionStorage.setItem("ergent.currentChat.tester", "chat/chat-1"),
+  );
+  await page.goto(origin);
+  const trigger = page.getByRole("button", { name: "执行权限" });
+  await expect(trigger).toContainText("完全访问");
+  await trigger.click();
+  const settings = page.getByRole("dialog", { name: "执行权限", exact: true });
+  const fullAccess = choice(settings, "执行权限", /完全访问/);
+  await expect(fullAccess).toBeDisabled();
+  await expect(fullAccess).toHaveAttribute("aria-pressed", "true");
+  await choice(settings, "执行权限", "设备默认").click();
+  await expect(settings).toBeHidden();
+  await trigger.click();
+  await expect(fullAccess).toHaveCount(0);
+  expect(chat.permissionMode).toBe("default");
+});
+
+test("Codex permissions follow the device even if the model catalog fails", async ({
+  page,
+}) => {
+  const { origin } = await mockChatWorkspace(page);
+  await page.route("**/chat-models?*", (route) =>
+    route.fulfill({
+      status: 503,
+      json: { error: { message: "Model lookup failed" } },
+    }),
+  );
+  await page.goto(origin);
+  await page
+    .locator(".overview")
+    .getByRole("button", { name: "新建会话" })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "新建会话" });
+  await dialog.getByRole("button", { name: "模型与思考强度" }).click();
+  const models = page.getByRole("dialog", {
+    name: "模型与思考强度",
+    exact: true,
+  });
+  await expect(models.getByText("Model lookup failed")).toBeVisible();
+  await models.getByRole("button", { name: "完成" }).click();
+  const trigger = dialog.getByRole("button", { name: "执行权限" });
+  await trigger.click();
+  const permissions = page.getByRole("dialog", {
+    name: "执行权限",
+    exact: true,
+  });
+  await expect(
+    permissions.getByText("此目录的设备默认权限：按需审批"),
+  ).toBeVisible();
+  await choice(permissions, "执行权限", /完全访问/).click();
+  await expect(permissions).toBeHidden();
+  await page.route("**/chat-permissions?*", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          currentMode: "onRequest",
+          modes: [
+            { id: "default", label: "Device default" },
+            { id: "onRequest", label: "按需审批" },
+          ],
+        },
+      },
+    }),
+  );
+  await dialog.getByRole("button", { name: "会话位置" }).click();
+  await dialog.getByLabel("工作目录").fill("/Users/dev/projects/restricted");
+  await trigger.click();
+  await expect(
+    permissions.getByText("此目录的设备默认权限：按需审批"),
+  ).toBeVisible();
+  await expect(choice(permissions, "执行权限", /完全访问/)).toHaveCount(0);
+  await expect(choice(permissions, "执行权限", "工作区内总是允许")).toHaveCount(
+    0,
+  );
+  await expect(choice(permissions, "执行权限", "设备默认")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+async function composeTwoLinesWithIme(page: Page, input: Locator) {
+  await expect(input).toHaveAttribute("enterkeyhint", "send");
+  await input.fill("你好");
+  await input.dispatchEvent("compositionstart", { data: "你好" });
+  await input.dispatchEvent("keydown", {
+    key: "Enter",
+    code: "Enter",
+    isComposing: true,
+    keyCode: 229,
+  });
+  await input.dispatchEvent("compositionend", { data: "你好" });
+  await input.dispatchEvent("keydown", {
+    key: "Enter",
+    code: "Enter",
+    repeat: true,
+  });
+  await expect(input).toHaveValue("你好");
+  await input.press("Shift+Enter");
+  await expect(input).toHaveValue("你好\n");
+  await page.keyboard.insertText("第二行");
+}
+
+for (const hasTouch of [false, true]) {
+  test.describe(hasTouch ? "touch Enter key" : "desktop Enter key", () => {
+    test.use({
+      hasTouch,
+      viewport: hasTouch
+        ? { width: 390, height: 780 }
+        : { width: 1280, height: 800 },
+    });
+    test("Enter sends from a draft and an existing chat, Shift+Enter inserts a line, and IME confirmation preserves the draft", async ({
+      page,
+    }) => {
+      const { origin, sent, api } = await mockChatWorkspace(page);
+      await page.goto(origin);
+      await page
+        .locator(".overview")
+        .getByRole("button", { name: "新建会话" })
+        .click();
+      const draft = page.getByRole("dialog", { name: "新建会话" });
+      const input = draft.getByRole("textbox", { name: "消息", exact: true });
+      await composeTwoLinesWithIme(page, input);
+      expect(api.creates).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+      await input.press("Enter");
+      await expect
+        .poll(() => sent.map((body) => body.text))
+        .toEqual(["你好\n第二行"]);
+      await expect(draft).toBeHidden();
+      const chat = page.locator(".chat-composer");
+      const reply = chat.getByRole("textbox", { name: "消息", exact: true });
+      await expect(reply).toHaveValue("");
+      await composeTwoLinesWithIme(page, reply);
+      expect(sent).toHaveLength(1);
+      await expect(
+        chat.getByRole("button", { name: "发送消息" }),
+      ).toBeEnabled();
+      await reply.press("Enter");
+      await expect
+        .poll(() => sent.map((body) => body.text))
+        .toEqual(["你好\n第二行", "你好\n第二行"]);
+      expect(api.creates).toHaveLength(1);
+    });
+  });
+}
+
 async function openChatForCommands(page: Page) {
   const workspace = await mockChatWorkspace(page, "移动端会话设置");
   Object.assign(workspace.chat, {
@@ -508,13 +1062,17 @@ test("slash commands filter, complete and run locally from the keyboard", async 
   await expect(input).toHaveValue("/model");
   await input.dispatchEvent("compositionend");
   await input.press("Enter");
-  const settings = page.getByRole("dialog", { name: "会话设置" });
-  await expect(settings.getByLabel("模型", { exact: true })).toBeFocused();
+  const settings = page.getByRole("dialog", { name: "模型与思考强度" });
+  await expect(choice(settings, "模型", /gpt-5\.4/i)).toBeFocused();
   await expect(input).toHaveValue("");
   await page.keyboard.press("Escape");
   await input.fill("/permissions");
   await page.getByRole("button", { name: "执行命令" }).click();
-  await expect(settings.getByLabel("执行权限")).toBeFocused();
+  const permissionPanel = page.getByRole("dialog", {
+    name: "执行权限",
+    exact: true,
+  });
+  await expect(choice(permissionPanel, "执行权限", "按需审批")).toBeFocused();
   await page.keyboard.press("Escape");
   await input.fill("/resume");
   await input.press("Enter");
@@ -550,7 +1108,7 @@ test.describe("touch composer", () => {
   }) => {
     const { input, menu, send, sent } = await openChatForCommands(page);
     await input.fill("/");
-    const settings = page.getByRole("dialog", { name: "会话设置" });
+    const settings = page.getByRole("dialog", { name: "模型与思考强度" });
     const fast = menu.getByRole("option", { name: /\/fast\b/ });
     await expect(fast).toBeInViewport({ ratio: 1 });
     if (process.env.ERGENT_SLASH_SCREENSHOT) {
@@ -565,7 +1123,7 @@ test.describe("touch composer", () => {
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBe(320);
     await fast.tap();
-    await expect(settings.getByLabel("响应速度")).toBeFocused();
+    await expect(choice(settings, "响应速度", "Fast")).toBeFocused();
     await settings.getByRole("button", { name: "关闭弹窗" }).tap();
     await page.setViewportSize({ width: 390, height: 780 });
     await input.fill("/status");
@@ -578,6 +1136,7 @@ test.describe("touch composer", () => {
     await menu.getByRole("option", { name: /\/new\b/ }).tap();
     const create = page.getByRole("dialog", { name: "新建会话" });
     await expect(create).toBeVisible();
+    await create.getByRole("button", { name: "会话位置" }).tap();
     await expect(
       create.getByRole("combobox", { name: "设备", exact: true }),
     ).toHaveValue("mini");

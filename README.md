@@ -10,6 +10,10 @@ ErGent 是一个浏览器里的个人开发工作台，用于集中访问多台�
 
 工作区按 **会话** 和 **终端** 分栏。手机和电脑都可以按设备新建 Codex 会话，选择模型、推理强度、速度和执行权限，发送文字、图片、PDF 等附件，在任务执行中追加要求，并直接回答问题或处理审批。使用这些会话功能需要更新网页、Server 和 Agent，并在设备上安装并登录支持 `app-server` 的 Codex CLI。[会话使用说明](docs/behavior.md#codex-图文会话)
 
+从当前源码构建的网页、Server 和 Agent 还支持在「新建会话」里选择 **Google Antigravity** 或 **Claude Code**。两者使用所选设备上的 CLI，可连续对话、发送附件、查看流式回复和处理工具审批。[设备准备与使用步骤](docs/behavior.md#google-antigravity-和-claude-code-会话)
+
+**ErCode** 可使用和 Codex 相同的网页会话控件。选择 ErCode 会读取该设备的 ErCode 模型列表，也可以从「本机 ErCode 项目」打开已有对话。[ErCode 配置说明](docs/behavior.md#ercode-会话)
+
 服务端程序为 `ergent-server`，客户端程序为 `ergent-client`；Windows 下分别为 `ergent-server.exe` 和 `ergent-client.exe`。
 
 A personal development workspace in your browser, with native Agents exposing real shell terminals across your devices.

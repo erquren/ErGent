@@ -1,6 +1,11 @@
 import { X } from "lucide-react";
 import { ModalDialog } from "./ModalDialog";
-import { permissionLabels, reasoningLabel, type ChatSummary } from "./chats";
+import {
+  permissionLabels,
+  providerNames,
+  reasoningLabel,
+  type ChatSummary,
+} from "./chats";
 import { t } from "./i18n";
 import "./chat-status.css";
 
@@ -36,6 +41,10 @@ export function ChatStatusDialog({
       </header>
       <dl>
         <div>
+          <dt>{t("会话工具")}</dt>
+          <dd>{providerNames[chat.provider ?? "codex"]}</dd>
+        </div>
+        <div>
           <dt>{t("状态")}</dt>
           <dd>
             <i className={`dot ${online ? "green" : ""}`} aria-hidden="true" />
@@ -67,7 +76,12 @@ export function ChatStatusDialog({
         </div>
         <div>
           <dt>{t("执行权限")}</dt>
-          <dd>{t(permissionLabels[chat.permissionMode ?? "default"])}</dd>
+          <dd>
+            {t(
+              chat.providerMode ??
+                permissionLabels[chat.permissionMode ?? "default"],
+            )}
+          </dd>
         </div>
       </dl>
     </ModalDialog>

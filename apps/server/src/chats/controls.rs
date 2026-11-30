@@ -10,13 +10,6 @@ pub(super) async fn chat_support(app: &App, machine: &str, user: &str) -> ChatSu
         .filter(|a| a.ready && a.owner == user)
         .map_or(ChatSupport::None, |a| a.chat_support)
 }
-pub(super) fn mode_string(mode: &PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::Default => "default",
-        PermissionMode::OnRequest => "onRequest",
-        PermissionMode::AlwaysAllow => "alwaysAllow",
-    }
-}
 pub(super) fn tier_string(tier: Option<&ChatServiceTier>) -> Option<&'static str> {
     tier.map(|t| match t {
         ChatServiceTier::Default => "default",
@@ -27,6 +20,7 @@ pub(super) fn stored_settings(row: &SqliteRow) -> Result<ChatSettings, ApiError>
     let mode = serde_json::from_value(Value::String(row.get::<String, _>("permission_mode")))
         .map_err(|_| ApiError::internal())?;
     Ok(ChatSettings {
+        provider_mode: row.get("provider_mode"),
         model: row.get("model"),
         permission_mode: mode,
         reasoning_effort: row.get("reasoning_effort"),
@@ -37,8 +31,48 @@ pub(super) fn stored_settings(row: &SqliteRow) -> Result<ChatSettings, ApiError>
             .map_err(|_| ApiError::internal())?,
     })
 }
+pub(super) fn stored_provider(row: &SqliteRow) -> Result<ChatProvider, ApiError> {
+    serde_json::from_value(json!(row.get::<&str, _>("provider"))).map_err(|_| ApiError::internal())
+}
+pub(super) fn validate_provider_settings(
+    provider: ChatProvider,
+    s: &ChatSettings,
+) -> Result<ChatSupport, ApiError> {
+    validate_settings(s)?;
+    if provider.uses_app_server() {
+        if s.provider_mode.is_some() {
+            return Err(invalid("此工具使用执行权限预设"));
+        }
+        let minimum = if provider.is_codex() {
+            ChatSupport::Basic
+        } else {
+            ChatSupport::Providers
+        };
+        return Ok(required_support(s).max(minimum));
+    }
+    if s.model.is_some()
+        || s.permission_mode != PermissionMode::Default
+        || s.reasoning_effort.is_some()
+        || s.service_tier.is_some()
+    {
+        return Err(invalid("此工具使用设备上的模型及原生权限模式"));
+    }
+    match s.provider_mode.as_deref() {
+        None => Ok(ChatSupport::Providers),
+        Some(mode)
+            if !mode.trim().is_empty()
+                && mode.len() <= 256
+                && !mode.chars().any(char::is_control) =>
+        {
+            Ok(ChatSupport::Permissions)
+        }
+        _ => Err(invalid("无效权限模式")),
+    }
+}
 pub(super) fn required_support(s: &ChatSettings) -> ChatSupport {
-    if s.reasoning_effort.is_some() || s.service_tier.is_some() {
+    if s.permission_mode == PermissionMode::FullAccess {
+        ChatSupport::Permissions
+    } else if s.reasoning_effort.is_some() || s.service_tier.is_some() {
         ChatSupport::Inference
     } else if s.model.is_some() || !matches!(s.permission_mode, PermissionMode::Default) {
         ChatSupport::Controls
@@ -74,6 +108,8 @@ pub(super) struct Update {
     #[serde(default, deserialize_with = "nullable_setting")]
     service_tier: Option<Option<ChatServiceTier>>,
     permission_mode: Option<PermissionMode>,
+    #[serde(default, deserialize_with = "nullable_setting")]
+    provider_mode: Option<Option<String>>,
 }
 fn nullable_setting<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     d: D,
@@ -90,6 +126,7 @@ pub(super) async fn update(
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let row = owned_chat(&mut tx, &id, &user).await?;
     let changing_settings = input.model.is_some()
+        || input.provider_mode.is_some()
         || input.permission_mode.is_some()
         || input.reasoning_effort.is_some()
         || input.service_tier.is_some();
@@ -100,6 +137,9 @@ pub(super) async fn update(
     }
     let support = chat_support(&app, row.get("machine_id"), &user).await;
     let mut settings = stored_settings(&row)?;
+    if let Some(mode) = input.provider_mode {
+        settings.provider_mode = mode;
+    }
     if let Some(m) = input.model {
         settings.model = m;
     }
@@ -112,21 +152,21 @@ pub(super) async fn update(
     if let Some(tier) = input.service_tier {
         settings.service_tier = tier;
     }
-    validate_settings(&settings)?;
-    let required = required_support(&settings);
+    let required = validate_provider_settings(stored_provider(&row)?, &settings)?;
     if changing_settings && required > ChatSupport::Basic && support < required {
         return Err(conflict("请连接已更新的设备 Agent 后再更改会话设置"));
     }
     let title = normalize_name(input.title.as_deref().unwrap_or_else(|| row.get("title")))
         .map_err(invalid)?;
     let row = sqlx::query(
-        "UPDATE chats SET title=?, archived=?, model=?, permission_mode=?,
+        "UPDATE chats SET title=?, archived=?, model=?, permission_mode=?, provider_mode=?,
                           reasoning_effort=?, service_tier=?, updated_at=? WHERE id=? RETURNING *",
     )
     .bind(title)
     .bind(input.archived.unwrap_or_else(|| row.get("archived")))
     .bind(settings.model)
-    .bind(mode_string(&settings.permission_mode))
+    .bind(settings.permission_mode.as_str())
+    .bind(settings.provider_mode)
     .bind(settings.reasoning_effort)
     .bind(tier_string(settings.service_tier.as_ref()))
     .bind(storage::now())
@@ -140,6 +180,8 @@ pub(super) async fn update(
 #[derive(Deserialize)]
 pub(super) struct ModelQuery {
     cwd: Option<String>,
+    #[serde(default)]
+    provider: ChatProvider,
 }
 pub(super) async fn models(
     State(app): State<App>,
@@ -148,28 +190,27 @@ pub(super) async fn models(
     headers: HeaderMap,
 ) -> Reply {
     let user = auth::identity(&app, &headers, false).await?.user;
-    let default_cwd: String = sqlx::query_scalar(
-        "SELECT default_cwd FROM machines WHERE id=? AND owner_id=? AND revoked=0",
-    )
-    .bind(&machine)
-    .bind(&user)
-    .fetch_optional(&app.db)
-    .await?
-    .ok_or_else(ApiError::not_found)?;
-    let cwd = query.cwd.unwrap_or(default_cwd);
-    if cwd.trim().is_empty() || cwd.len() > 4096 || cwd.contains('\0') {
-        return Err(invalid("无效工作目录"));
+    let cwd = lookup_cwd(&app, &machine, &user, query.cwd).await?;
+    if !query.provider.uses_app_server() {
+        return Err(invalid("此工具使用设备上的模型"));
     }
     let (event, support) = lookup(
         &app,
         &machine,
         &user,
-        ChatSupport::Controls,
+        if query.provider.is_codex() {
+            ChatSupport::Controls
+        } else {
+            ChatSupport::Providers
+        },
         "models",
-        ChatCommand::ListModels { cwd },
+        ChatCommand::ListModels {
+            provider: query.provider,
+            cwd,
+        },
     )
     .await?;
-    let ChatEvent::Models { models } = event else {
+    let ChatEvent::Models { models, defaults } = event else {
         return Err(conflict("设备返回无效模型列表"));
     };
     let models: Vec<_> = models
@@ -186,9 +227,63 @@ pub(super) async fn models(
         })
         .collect();
     Ok(Json(
-        json!({"data":{"advanced":true,"inferenceControls":support >= ChatSupport::Inference,"models":models}}),
+        json!({"data":{"advanced":true,"inferenceControls":support >= ChatSupport::Inference,"models":models,"defaults":defaults}}),
     ))
 }
+async fn lookup_cwd(
+    app: &App,
+    machine: &str,
+    user: &str,
+    requested: Option<String>,
+) -> Result<String, ApiError> {
+    let default: String = sqlx::query_scalar(
+        "SELECT default_cwd FROM machines WHERE id=? AND owner_id=? AND revoked=0",
+    )
+    .bind(machine)
+    .bind(user)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or_else(ApiError::not_found)?;
+    let cwd = requested.unwrap_or(default);
+    if cwd.trim().is_empty() || cwd.len() > 4096 || cwd.contains('\0') {
+        return Err(invalid("无效工作目录"));
+    }
+    Ok(cwd)
+}
+
+pub(super) async fn permissions(
+    State(app): State<App>,
+    Path(machine): Path<String>,
+    Query(query): Query<ModelQuery>,
+    headers: HeaderMap,
+) -> Reply {
+    let user = auth::identity(&app, &headers, false).await?.user;
+    let cwd = lookup_cwd(&app, &machine, &user, query.cwd).await?;
+    let (event, _) = lookup(
+        &app,
+        &machine,
+        &user,
+        ChatSupport::Permissions,
+        "permissions",
+        ChatCommand::ListPermissions {
+            provider: query.provider,
+            cwd,
+        },
+    )
+    .await?;
+    let ChatEvent::Permissions {
+        current_mode,
+        modes,
+        details,
+    } = event
+    else {
+        return Err(conflict("设备返回无效权限信息"));
+    };
+    Ok(Json(
+        json!({"data":{"currentMode":current_mode,"modes":modes,"details":details}}),
+    ))
+}
+
 pub(super) async fn lookup(
     app: &App,
     machine: &str,

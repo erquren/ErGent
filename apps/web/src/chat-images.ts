@@ -34,6 +34,48 @@ export async function prepareFile(file: File): Promise<DraftFile> {
   };
 }
 
+export async function prepareAttachments(
+  incoming: File[],
+  images: DraftImage[],
+  files: DraftFile[],
+  advanced: boolean,
+): Promise<{ images: DraftImage[]; files: DraftFile[] }> {
+  const photos = incoming.filter(isChatImage);
+  const documents = incoming.filter((file) => !isChatImage(file));
+  if (documents.length && !advanced)
+    throw new Error(t("请更新设备上的 Agent 以发送文件"));
+  if (incoming.length + files.length + images.length > attachmentLimit)
+    throw new Error(t("每条消息最多添加 8 个附件"));
+  if (photos.length + images.length > imageLimit)
+    throw new Error(t("每条消息最多添加 4 张图片"));
+  const documentBytes =
+    files.reduce((sum, f) => sum + f.bytes, 0) +
+    documents.reduce((sum, f) => sum + f.size, 0);
+  const imageBytes = images.reduce((sum, i) => sum + i.bytes, 0);
+  if (
+    documentBytes + imageBytes > totalAttachmentBytes ||
+    (photos.length && documentBytes + imageBytes === totalAttachmentBytes)
+  )
+    throw new Error(t("附件总大小超过 20 MiB"));
+  let remaining = Math.min(
+    totalImageBytes - imageBytes,
+    totalAttachmentBytes - documentBytes - imageBytes,
+  );
+  const nextImages: DraftImage[] = [];
+  for (const [index, photo] of photos.entries()) {
+    const image = await prepareImage(
+      photo,
+      Math.floor(remaining / (photos.length - index)),
+    );
+    remaining -= image.bytes;
+    nextImages.push(image);
+  }
+  return {
+    images: nextImages,
+    files: await Promise.all(documents.map(prepareFile)),
+  };
+}
+
 function readDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

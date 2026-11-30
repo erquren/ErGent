@@ -2,8 +2,10 @@ use anyhow::{bail, ensure, Context, Result};
 mod files;
 mod inference;
 mod library;
+mod providers;
 use ergent_protocol::{
-    AgentEvent, ChatCommand, ChatEvent, ChatModel, ChatQuestion, ChatSettings, PermissionMode,
+    AgentEvent, ChatCommand, ChatEvent, ChatModel, ChatProvider, ChatQuestion, ChatSettings,
+    PermissionMode,
 };
 use serde_json::{json, Value};
 use std::{
@@ -156,30 +158,82 @@ struct Rpc<R, W> {
     input: W,
     output: BufReader<R>,
     buffer: Vec<u8>,
+    jsonrpc: bool,
 }
 
-fn launch(cwd: &str, interactive: bool) -> Result<(Child, Rpc<ChildStdout, ChildStdin>)> {
+fn launch(
+    provider: ChatProvider,
+    cwd: &str,
+    interactive: bool,
+) -> Result<(Child, Rpc<ChildStdout, ChildStdin>)> {
+    let mut args = Vec::new();
+    if interactive {
+        args.extend(["--enable", "default_mode_request_user_input"]);
+    }
+    args.extend(["app-server", "--listen", "stdio://"]);
+    match provider {
+        ChatProvider::Codex => launch_stdio(cwd, "codex", &args)
+            .context("无法启动 codex app-server，请确认设备已安装 Codex CLI 且 PATH 可用"),
+        ChatProvider::Ercode => {
+            if let Some(path) = std::env::var_os("ERGENT_ERCODE_BIN").filter(|p| !p.is_empty()) {
+                ensure!(
+                    Path::new(&path).is_absolute(),
+                    "ERGENT_ERCODE_BIN 需要指定可执行文件的绝对路径"
+                );
+                return launch_stdio(cwd, path, &args);
+            }
+            // The standalone Windows installer puts only er.cmd on PATH.
+            for program in [
+                "er",
+                #[cfg(windows)]
+                "er.cmd",
+                "ercode",
+            ] {
+                match launch_stdio(cwd, program, &args) {
+                    Err(e)
+                        if e.downcast_ref::<std::io::Error>()
+                            .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+                    {
+                        continue
+                    }
+                    result => return result,
+                }
+            }
+            bail!("无法启动 er 或 ercode，请检查 ErCode 安装目录和 Agent 的 PATH")
+        }
+        _ => bail!("此工具不支持 app-server"),
+    }
+}
+
+fn launch_stdio(
+    cwd: &str,
+    program: impl AsRef<std::ffi::OsStr>,
+    args: &[&str],
+) -> Result<(Child, Rpc<ChildStdout, ChildStdin>)> {
     ensure!(
         Path::new(cwd).is_absolute() && Path::new(cwd).is_dir(),
         "请选择设备上存在的绝对目录"
     );
-    let mut cmd = Command::new("codex");
-    if interactive {
-        cmd.args(["--enable", "default_mode_request_user_input"]);
-    }
+    let program = Path::new(program.as_ref());
+    let mut cmd = Command::new(program);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let mut child = cmd
-        .args(["app-server", "--listen", "stdio://"])
+        .args(args)
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .context("无法启动 codex app-server，请确认设备已安装 Codex CLI 且 PATH 可用")?;
-    let input = child.stdin.take().context("Codex stdin")?;
-    let output = child.stdout.take().context("Codex stdout")?;
+        .with_context(|| {
+            format!(
+                "无法启动 {}，请确认设备已安装对应 CLI 且路径可用",
+                program.display()
+            )
+        })?;
+    let input = child.stdin.take().context("CLI stdin")?;
+    let output = child.stdout.take().context("CLI stdout")?;
     Ok((child, Rpc::new(output, input)))
 }
 
@@ -189,15 +243,19 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
             input,
             output: BufReader::new(output),
             buffer: Vec::new(),
+            jsonrpc: false,
         }
     }
 
-    async fn write(&mut self, value: Value) -> Result<()> {
+    async fn write(&mut self, mut value: Value) -> Result<()> {
+        if self.jsonrpc {
+            value["jsonrpc"] = json!("2.0");
+        }
         let mut line = serde_json::to_vec(&value)?;
         line.push(b'\n');
         timeout(RPC_TIMEOUT, self.input.write_all(&line))
             .await
-            .context("写入 Codex 超时")??;
+            .context("写入 CLI 超时")??;
         Ok(())
     }
 
@@ -208,12 +266,12 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
             .take(remaining as u64)
             .read_until(b'\n', &mut self.buffer)
             .await?;
-        ensure!(read > 0, "Codex app-server 已退出");
+        ensure!(read > 0, "CLI 已退出");
         ensure!(
             self.buffer.last() == Some(&b'\n'),
-            "Codex 消息超过大小限制或未完整接收"
+            "CLI 消息超过大小限制或未完整接收"
         );
-        let msg = serde_json::from_slice(&self.buffer).context("Codex 返回了无效 JSON")?;
+        let msg = serde_json::from_slice(&self.buffer).context("CLI 返回了无效 JSON")?;
         self.buffer.clear();
         Ok(msg)
     }
@@ -233,7 +291,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
             }
         })
         .await
-        .with_context(|| format!("Codex {method} 超时"))?
+        .with_context(|| format!("{method} 超时"))?
     }
 
     async fn unsupported(&mut self, id: &Value) -> Result<()> {
@@ -245,10 +303,11 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
 }
 
 async fn initialized(
+    provider: ChatProvider,
     cwd: &str,
     interactive: bool,
 ) -> Result<(Child, Rpc<ChildStdout, ChildStdin>)> {
-    let (child, mut codex) = launch(cwd, interactive)?;
+    let (child, mut codex) = launch(provider, cwd, interactive)?;
     codex
         .setup_call(
             1,
@@ -265,9 +324,89 @@ async fn initialized(
 
 fn rpc_result(msg: &Value) -> Result<Value> {
     if let Some(error) = msg.get("error") {
-        bail!("Codex: {}", error["message"].as_str().unwrap_or("请求失败"));
+        bail!("{}", error["message"].as_str().unwrap_or("CLI 请求失败"));
     }
-    msg.get("result").cloned().context("Codex 响应缺少 result")
+    msg.get("result").cloned().context("CLI 响应缺少 result")
+}
+
+async fn app_server_permissions(provider: ChatProvider, cwd: &str) -> Result<ChatEvent> {
+    let (_child, mut rpc) = initialized(provider, cwd, true).await?;
+    let effective = rpc
+        .setup_call(2, "thread/start", json!({"cwd":cwd,"ephemeral":true}))
+        .await?;
+    let requirements = rpc
+        .setup_call(4, "configRequirements/read", json!({}))
+        .await;
+    permission_summary(&effective, requirements.as_ref().ok())
+}
+
+fn permission_summary(effective: &Value, response: Option<&Value>) -> Result<ChatEvent> {
+    let sandbox = &effective["sandbox"];
+    let kind = sandbox["type"]
+        .as_str()
+        .context("CLI 未返回生效的沙箱策略")?;
+    let policy = &effective["approvalPolicy"];
+    let approval = if let Some(name) = policy.as_str() {
+        name.to_owned()
+    } else if policy["granular"].is_object() {
+        policy.to_string()
+    } else {
+        bail!("CLI 未返回生效的审批策略")
+    };
+    let mut details = Vec::new();
+    if let Some(profile) = effective["activePermissionProfile"]["id"].as_str() {
+        details.push(format!("profile={profile}"));
+    }
+    if let Some(reviewer) = effective["approvalsReviewer"].as_str() {
+        details.push(format!("reviewer={reviewer}"));
+    }
+    if let Some(network) = sandbox.get("networkAccess") {
+        let value = network
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| network.to_string());
+        details.push(format!("networkAccess={value}"));
+    }
+    let mut modes = Vec::new();
+    if let Some(requirements) = response.and_then(|r| r.get("requirements")) {
+        for (mode, label) in [
+            (PermissionMode::Default, "设备默认"),
+            (PermissionMode::OnRequest, "按需审批"),
+            (PermissionMode::AlwaysAllow, "工作区内总是允许"),
+            (PermissionMode::FullAccess, "完全访问（Full access）"),
+        ] {
+            let params = settings_params(
+                "",
+                Some(&ChatSettings {
+                    permission_mode: mode,
+                    ..Default::default()
+                }),
+            );
+            let allowed = |key: &str, value: &Value| {
+                requirements[key].is_null()
+                    || requirements[key]
+                        .as_array()
+                        .is_some_and(|items| items.contains(value))
+            };
+            if mode == PermissionMode::Default
+                || (allowed("allowedSandboxModes", &params["sandbox"])
+                    && allowed("allowedApprovalPolicies", &params["approvalPolicy"]))
+            {
+                modes.push(ergent_protocol::ChatPermissionOption {
+                    id: mode.as_str().to_owned(),
+                    label: label.into(),
+                    description: None,
+                });
+            }
+        }
+    } else {
+        details.push("CLI 未报告可用预设的策略限制".into());
+    }
+    Ok(ChatEvent::Permissions {
+        current_mode: Some(format!("sandbox={kind} · approval={approval}")),
+        modes,
+        details: (!details.is_empty()).then(|| details.join(" · ")),
+    })
 }
 
 fn turn_input(text: String, images: Vec<String>) -> Vec<Value> {
@@ -299,6 +438,10 @@ fn settings_params(cwd: &str, settings: Option<&ChatSettings>) -> Value {
                 params["approvalPolicy"] = json!("never");
                 params["sandbox"] = json!("workspace-write");
             }
+            PermissionMode::FullAccess => {
+                params["approvalPolicy"] = json!("never");
+                params["sandbox"] = json!("danger-full-access");
+            }
         }
     }
     params
@@ -325,6 +468,36 @@ fn restore_device_permissions(params: &mut Value, effective: &Value) -> Result<(
         // A named profile may have path-specific rules the legacy sandbox enum
         // cannot represent. Ask for that exact profile whenever Codex names it.
         params["permissions"] = json!(profile);
+    } else if let Some(mode) = match effective["sandbox"]["type"].as_str() {
+        Some("readOnly") => Some("read-only"),
+        Some("workspaceWrite") => Some("workspace-write"),
+        Some("dangerFullAccess") => Some("danger-full-access"),
+        _ => None,
+    } {
+        // Resume may otherwise inherit full access from the preceding turn.
+        // The response is compared against the complete device policy below.
+        params["sandbox"] = json!(mode);
+    }
+    Ok(())
+}
+
+fn verify_selected_permissions(mode: PermissionMode, effective: &Value) -> Result<()> {
+    let kind = &effective["sandbox"]["type"];
+    let approval = &effective["approvalPolicy"];
+    match mode {
+        PermissionMode::FullAccess => ensure!(
+            kind == "dangerFullAccess" && approval == "never",
+            "设备未允许所选的 Full access 权限"
+        ),
+        PermissionMode::OnRequest => ensure!(
+            kind == "workspaceWrite" && approval == "on-request",
+            "设备未允许所选的工作区按需审批权限"
+        ),
+        PermissionMode::AlwaysAllow => ensure!(
+            kind == "workspaceWrite" && approval == "never",
+            "设备未允许所选的工作区自动执行权限"
+        ),
+        PermissionMode::Default => {}
     }
     Ok(())
 }
@@ -340,12 +513,24 @@ async fn run(
     ) {
         return library::run(command, out).await;
     }
+    if let ChatCommand::ListPermissions { provider, cwd } = &command {
+        return if provider.uses_app_server() {
+            app_server_permissions(*provider, cwd).await
+        } else {
+            providers::permissions(*provider, cwd).await
+        };
+    }
     let native = matches!(&command, ChatCommand::Turn { native: true, .. });
     let model_list = matches!(&command, ChatCommand::ListModels { .. });
-    let (cwd, thread_id, turn, settings) = match command {
-        ChatCommand::ListModels { cwd } => (cwd, String::new(), None, None),
-        ChatCommand::Create { cwd, settings } => (cwd, String::new(), None, settings),
+    let (provider, cwd, thread_id, turn, mut settings) = match command {
+        ChatCommand::ListModels { provider, cwd } => (provider, cwd, String::new(), None, None),
+        ChatCommand::Create {
+            provider,
+            cwd,
+            settings,
+        } => (provider, cwd, String::new(), None, settings),
         ChatCommand::Turn {
+            provider,
             native: _,
             cwd,
             thread_id,
@@ -354,6 +539,7 @@ async fn run(
             files,
             settings,
         } => (
+            provider,
             cwd,
             thread_id,
             Some(files::input(&out.chat_id, text, images, files).await?),
@@ -361,15 +547,35 @@ async fn run(
         ),
         _ => bail!("无效的会话操作"),
     };
+    if !provider.uses_app_server() {
+        ensure!(!model_list, "此工具使用设备上的模型");
+        let mode = settings.as_mut().and_then(|s| s.provider_mode.take());
+        ensure!(
+            !native
+                && settings
+                    .as_ref()
+                    .is_none_or(|s| *s == ChatSettings::default()),
+            "此工具使用设备上的模型及原生权限模式"
+        );
+        return providers::run(
+            provider,
+            &cwd,
+            &thread_id,
+            turn,
+            mode.as_deref(),
+            out,
+            control,
+        )
+        .await
+        .with_context(|| provider.as_str().to_owned());
+    }
     let interactive = settings.is_some();
-    let (mut child, mut codex) = initialized(&cwd, interactive).await?;
+    let (mut child, mut codex) = initialized(provider, &cwd, interactive).await?;
     if native {
         library::check_resume(&mut codex, &thread_id).await?;
     }
     if model_list {
-        return Ok(ChatEvent::Models {
-            models: inference::list_models(&mut codex, &cwd).await?,
-        });
+        return inference::list_models(&mut codex, &cwd).await;
     }
     let mut params = settings_params(&cwd, settings.as_ref());
     let mut expected_permissions = None;
@@ -410,6 +616,9 @@ async fn run(
         "thread/resume"
     };
     let result = codex.setup_call(2, method, params).await?;
+    if let Some(s) = &settings {
+        verify_selected_permissions(s.permission_mode, &result)?;
+    }
     if let Some(effective) = expected_permissions {
         ensure!(
             PERMISSION_KEYS
@@ -920,7 +1129,7 @@ mod tests {
     }
 
     #[test]
-    fn permission_settings_do_not_grant_full_filesystem_or_network_access() {
+    fn full_access_is_an_explicit_sandbox_and_approval_choice() {
         assert_eq!(
             settings_params("/w", Some(&ChatSettings::default())),
             json!({"cwd":"/w"})
@@ -942,6 +1151,22 @@ mod tests {
             settings_params("/w", Some(&ask))["approvalPolicy"],
             "on-request"
         );
+        let full = ChatSettings {
+            permission_mode: PermissionMode::FullAccess,
+            ..ask
+        };
+        assert_eq!(
+            settings_params("/w", Some(&full)),
+            json!({"cwd":"/w","model":"m1","approvalPolicy":"never","sandbox":"danger-full-access"})
+        );
+        let effective = json!({"sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"never"});
+        verify_selected_permissions(PermissionMode::FullAccess, &effective).unwrap();
+        assert!(verify_selected_permissions(PermissionMode::AlwaysAllow, &effective).is_err());
+        assert!(verify_selected_permissions(
+            PermissionMode::FullAccess,
+            &json!({"sandbox":{"type":"workspaceWrite"},"approvalPolicy":"never"})
+        )
+        .is_err());
     }
 
     #[test]
@@ -959,7 +1184,37 @@ mod tests {
             &json!({"approvalPolicy":"on-request","sandbox":{"type":"readOnly"}}),
         )
         .unwrap();
-        assert_eq!(legacy, json!({"approvalPolicy":"on-request"}));
+        assert_eq!(
+            legacy,
+            json!({"approvalPolicy":"on-request","sandbox":"read-only"})
+        );
+    }
+
+    #[test]
+    fn permission_summary_shows_the_effective_policy_without_inferring_it_from_the_model() {
+        let effective = json!({"sandbox":{"type":"readOnly","networkAccess":false},
+            "approvalPolicy":"on-request","approvalsReviewer":"user","activePermissionProfile":{"id":"limited"}});
+        let ChatEvent::Permissions {
+            current_mode,
+            modes,
+            details,
+        } = permission_summary(&effective, Some(&json!({"requirements":{"allowedSandboxModes":["workspace-write"],"allowedApprovalPolicies":["on-request"]}}))).unwrap()
+        else {
+            panic!("expected permissions")
+        };
+        assert_eq!(
+            current_mode.as_deref(),
+            Some("sandbox=readOnly · approval=on-request")
+        );
+        assert_eq!(
+            modes.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["default", "onRequest"]
+        );
+        assert_eq!(
+            details.as_deref(),
+            Some("profile=limited · reviewer=user · networkAccess=false")
+        );
+        assert!(permission_summary(&json!({"approvalPolicy":"on-request"}), None).is_err());
     }
 
     #[tokio::test]
@@ -1018,13 +1273,22 @@ mod tests {
             native.write(json!({"id":req["id"],"result":{"data":[{"model":id,"displayName":"Test model"}],"nextCursor":next}})).await.unwrap();
         }
         let req = native.read().await.unwrap();
-        assert_eq!(req["method"], "config/read");
+        assert_eq!(req["method"], "thread/start");
+        assert_eq!(req["params"]["ephemeral"], true);
         assert_eq!(req["params"]["cwd"], "/w");
         native
-            .write(json!({"id":req["id"],"result":{"config":{"model":"b"}}}))
+            .write(json!({"id":req["id"],"result":{"model":"b","reasoningEffort":"ultra","serviceTier":"priority"}}))
             .await
             .unwrap();
-        let catalog = task.await.unwrap().unwrap();
+        let ChatEvent::Models {
+            models: catalog,
+            defaults: Some(defaults),
+        } = task.await.unwrap().unwrap()
+        else {
+            panic!("missing catalog defaults");
+        };
+        assert_eq!(defaults.reasoning_effort.as_deref(), Some("ultra"));
+        assert_eq!(defaults.service_tier.as_deref(), Some("priority"));
         assert!(catalog[1].is_default);
         assert_eq!(
             catalog.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
@@ -1170,6 +1434,7 @@ mod tests {
         };
         let event = run(
             ChatCommand::Create {
+                provider: ChatProvider::Codex,
                 cwd,
                 settings: Some(ChatSettings::default()),
             },

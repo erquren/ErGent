@@ -1,7 +1,37 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 
-export type PermissionMode = "default" | "onRequest" | "alwaysAllow";
+export const providerNames = {
+  codex: "Codex",
+  ercode: "ErCode",
+  antigravity: "Google Antigravity",
+  claude: "Claude Code",
+} as const;
+export type ChatProvider = keyof typeof providerNames;
+export type AppServerProvider = "codex" | "ercode";
+export function usesAppServer(
+  provider: ChatProvider,
+): provider is AppServerProvider {
+  return provider === "codex" || provider === "ercode";
+}
+export function nextChatTitle(
+  chats: ChatSummary[],
+  machine: string,
+  provider: ChatProvider,
+) {
+  const titles = new Set(
+    chats.filter((c) => c.machineId === machine).map((c) => c.title),
+  );
+  const name = providerNames[provider];
+  let n = 1;
+  while (titles.has(`${name} ${n}`)) n++;
+  return `${name} ${n}`;
+}
+export type PermissionMode =
+  | "default"
+  | "onRequest"
+  | "alwaysAllow"
+  | "fullAccess";
 export type ServiceTier = "default" | "fast";
 const reasoningLabels = new Map([
   ["none", "无"],
@@ -27,12 +57,14 @@ export interface ChatModel {
 export interface ChatSettings {
   model: string | null;
   permissionMode: PermissionMode;
+  providerMode: string | null;
   reasoningEffort: string | null;
   serviceTier: ServiceTier | null;
 }
 export const deviceDefaults: ChatSettings = {
   model: null,
   permissionMode: "default",
+  providerMode: null,
   reasoningEffort: null,
   serviceTier: null,
 };
@@ -40,6 +72,7 @@ export const permissionLabels: Record<PermissionMode, string> = {
   default: "设备默认",
   onRequest: "按需审批",
   alwaysAllow: "工作区内总是允许",
+  fullAccess: "完全访问（Full access）",
 };
 export interface ChatQuestion {
   id: string;
@@ -51,6 +84,7 @@ export interface ChatQuestion {
 }
 
 export interface ChatSummary {
+  provider?: ChatProvider;
   nativeThreadId?: string | null;
   id: string;
   machineId: string;
@@ -68,6 +102,8 @@ export interface ChatSummary {
   question?: { requestId: string; questions: ChatQuestion[] } | null;
   model?: string | null;
   permissionMode?: PermissionMode;
+  providerMode?: string | null;
+  permissionControls?: boolean;
   reasoningEffort?: string | null;
   serviceTier?: ServiceTier | null;
   advanced?: boolean;
@@ -98,15 +134,24 @@ export interface ChatEvent {
   files?: { name: string; mime: string; size: number; url: string }[];
 }
 
+export interface ChatCapabilities {
+  advanced?: boolean;
+  codexLibrary?: boolean;
+  providers?: ChatProvider[];
+  permissionControls?: boolean;
+}
+
 // A failed device lookup must not discard another device's conversation list.
 export function useChats(user: string | null, machinesKey: string) {
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [revision, setRevision] = useState(0);
   const [listError, setListError] = useState("");
-  const [libraryDevices, setLibraryDevices] = useState<Set<string>>(new Set());
+  const [capabilities, setCapabilities] = useState(
+    new Map<string, ChatCapabilities>(),
+  );
   useEffect(() => {
     setChats([]);
-    setLibraryDevices(new Set());
+    setCapabilities(new Map());
     setListError("");
   }, [user]);
   useEffect(() => {
@@ -121,20 +166,22 @@ export function useChats(user: string | null, machinesKey: string) {
       clearTimeout(timer);
       const results = await Promise.allSettled(
         machineIds.map((id) =>
-          api<{ items: ChatSummary[]; codexLibrary?: boolean }>(
+          api<ChatCapabilities & { items: ChatSummary[] }>(
             `/machines/${id}/chats`,
           ),
         ),
       );
       if (disposed) return;
-      setLibraryDevices(
+      setCapabilities(
         (previous) =>
-          new Set(
-            machineIds.filter((id, i) => {
+          new Map(
+            machineIds.map((id, i) => {
               const result = results[i];
-              return result.status === "fulfilled"
-                ? result.value.codexLibrary
-                : previous.has(id);
+              if (result.status !== "fulfilled")
+                return [id, previous.get(id) ?? {}];
+              const { advanced, codexLibrary, providers, permissionControls } =
+                result.value;
+              return [id, { advanced, codexLibrary, providers, permissionControls }];
             }),
           ),
       );
@@ -185,11 +232,13 @@ export function useChats(user: string | null, machinesKey: string) {
           old.model === chat.model &&
           old.reasoningEffort === chat.reasoningEffort &&
           old.serviceTier === chat.serviceTier &&
-          old.permissionMode === chat.permissionMode)
+          old.permissionMode === chat.permissionMode &&
+          old.providerMode === chat.providerMode &&
+          old.permissionControls === chat.permissionControls)
       )
         return items;
       return items.map((c) => (c.id === chat.id ? chat : c));
     });
   }, []);
-  return { chats, add, observe, listError, libraryDevices };
+  return { chats, add, observe, listError, capabilities };
 }

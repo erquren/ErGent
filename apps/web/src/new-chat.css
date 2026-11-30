@@ -1,0 +1,58 @@
+.modal.new-chat-dialog {
+  width: min(680px, calc(100vw - 28px));
+  max-height: min(88dvh, 760px);
+  overflow-y: auto;
+}
+.new-chat-dialog .new-chat-location {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 7px;
+  margin: 5px 0 15px;
+  padding: 5px 2px;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--secondary);
+  font: inherit;
+  font-size: 12px;
+}
+.new-chat-location svg,
+.new-chat-tool {
+  flex-shrink: 0;
+}
+.new-chat-location > span:first-of-type {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.new-chat-location[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+.new-chat-location-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 14px;
+  margin: 0 0 16px;
+}
+.new-chat-location-fields label {
+  min-width: 0;
+}
+.new-chat-dialog .chat-composer textarea {
+  min-height: 56px;
+  max-height: 180px;
+  font: inherit;
+  font-size: 15px;
+}
+.new-chat-dialog input[hidden] {
+  display: none;
+}
+@media (max-width: 480px) {
+  .modal.new-chat-dialog {
+    padding: 16px;
+  }
+  .new-chat-location-fields {
+    grid-template-columns: 1fr;
+  }
+}

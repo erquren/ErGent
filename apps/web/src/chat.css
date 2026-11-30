@@ -17,7 +17,8 @@
   min-height: 44px;
 }
 
-.chat-page {
+.chat-page,
+.new-chat-dialog {
   --chat-rim: rgb(0 0 0 / 12%);
   --chat-sheen: rgb(255 255 255 / 86%);
   --chat-surface: rgb(255 255 255 / 64%);
@@ -26,6 +27,8 @@
   --action-fill: linear-gradient(155deg, #575758 0%, #29292a 46%, #171718 100%);
   --action-ink: #fff;
   --action-edge: rgb(0 0 0 / 70%);
+}
+.chat-page {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -36,7 +39,7 @@
     clamp(18px, 3vh, 32px);
   color: var(--text);
 }
-:root[data-theme="dark"] .chat-page {
+:root[data-theme="dark"] :is(.chat-page, .new-chat-dialog) {
   --chat-rim: rgb(255 255 255 / 14%);
   --chat-sheen: rgb(255 255 255 / 21%);
   --chat-surface: rgb(255 255 255 / 5%);
@@ -685,6 +688,9 @@
   color: var(--secondary);
   font-size: 10px;
 }
+.chat-add-image + .chat-send-actions {
+  margin-left: auto;
+}
 .chat-send-actions {
   flex-shrink: 0;
   gap: 5px;
@@ -779,54 +785,6 @@
   margin: 0 0 10px;
   padding: 0;
   border: 0;
-}
-.chat-settings-fields label {
-  margin-bottom: 0;
-}
-.chat-model-field {
-  text-align: center;
-  text-transform: uppercase;
-}
-.chat-model-options {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-block: 4px;
-}
-.chat-model-options label {
-  min-width: 0;
-  text-align: center;
-}
-.chat-model-options select:disabled {
-  opacity: 0.65;
-}
-@media (max-width: 370px) {
-  .chat-model-options {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.chat-model-picker {
-  position: relative;
-  display: block;
-}
-.chat-settings-fields .chat-model-picker select {
-  appearance: none;
-  padding-inline: 32px;
-  text-align: center;
-  text-align-last: center;
-}
-.chat-model-picker > svg {
-  position: absolute;
-  inset-inline-end: 12px;
-  top: 50%;
-  transform: translateY(-50%);
-  pointer-events: none;
-}
-.chat-model-options .chat-model-picker select {
-  padding-inline: 23px;
-}
-.chat-model-options .chat-model-picker > svg {
-  inset-inline-end: 7px;
 }
 .chat-settings-fields small,
 .chat-settings-fields > span,

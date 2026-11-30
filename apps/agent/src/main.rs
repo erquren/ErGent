@@ -248,6 +248,12 @@ async fn connect(
     request
         .headers_mut()
         .insert("x-ergent-codex-library", "1".parse()?);
+    request
+        .headers_mut()
+        .insert("x-ergent-chat-providers", "1".parse()?);
+    request
+        .headers_mut()
+        .insert("x-ergent-chat-permissions", "1".parse()?);
     let ws_config = WebSocketConfig::default()
         .max_message_size(Some(MAX_CHAT_COMMAND))
         .max_frame_size(Some(MAX_CHAT_COMMAND));

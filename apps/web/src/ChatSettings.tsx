@@ -1,100 +1,141 @@
-import { useEffect, useRef, useState } from "react";
-import { ChevronDown, RotateCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { RotateCw } from "lucide-react";
 import { api } from "./api";
 import { t } from "./i18n";
+import { ChatPermissionFields } from "./ChatPermissionFields";
+import { ChatSettingChoices, type SettingChoice } from "./ChatSettingChoices";
 import {
-  permissionLabels,
+  usesAppServer,
   reasoningLabel,
   type ChatModel,
+  type ChatProvider,
   type ChatSettings,
-  type PermissionMode,
   type ServiceTier,
 } from "./chats";
+import "./chat-setting-choices.css";
 
-interface ModelCatalog {
+export interface ModelCatalog {
   models: ChatModel[];
   inferenceControls?: boolean;
+  defaults?: {
+    model?: string | null;
+    reasoningEffort?: string | null;
+    serviceTier?: string | null;
+    sandbox?: string | null;
+    approvalPolicy?: string | null;
+  };
 }
 
-const descriptions: Record<PermissionMode, string> = {
-  default: "遵循此设备上的 Codex 沙盒和审批设置。",
-  onRequest: "在工作区沙盒中执行，需要提升权限时在会话里请求审批。",
-  alwaysAllow: "自动执行工作区沙盒允许的操作。超出沙盒的操作会被阻止。",
-};
+export function useChatModelCatalog(
+  machineId: string,
+  provider: ChatProvider,
+  cwd: string,
+  enabled = true,
+) {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{
+    url: string;
+    attempt: number;
+    catalog: ModelCatalog | null;
+    error: string;
+  } | null>(null);
+  const url =
+    enabled && usesAppServer(provider) && machineId && cwd.trim()
+      ? `/machines/${machineId}/chat-models?cwd=${encodeURIComponent(cwd)}${provider === "codex" ? "" : "&provider=ercode"}`
+      : "";
+  useEffect(() => {
+    if (!url) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api<ModelCatalog>(url)
+        .then((catalog) => {
+          if (!cancelled) setResult({ url, attempt, catalog, error: "" });
+        })
+        .catch((error: Error) => {
+          if (!cancelled)
+            setResult({ url, attempt, catalog: null, error: error.message });
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [url, attempt]);
+  const current =
+    result?.url === url && result.attempt === attempt ? result : null;
+  return {
+    catalog: current?.catalog ?? null,
+    error: current?.error ?? "",
+    loading: !!url && !current,
+    reload: () => setAttempt((n) => n + 1),
+  };
+}
 
 export type ChatSettingsTarget = "model" | "speed" | "permissions";
+type CatalogState = ReturnType<typeof useChatModelCatalog>;
 
-export function ChatSettingsFields({
-  machineId,
-  cwd,
-  value,
-  disabled = false,
-  initialTarget,
-  onChange,
-}: {
+interface SettingsProps {
   machineId: string;
+  provider: ChatProvider;
+  permissionControls: boolean;
   cwd: string;
   value: ChatSettings;
   disabled?: boolean;
   initialTarget?: ChatSettingsTarget;
+  catalogState?: CatalogState;
   onChange: (value: ChatSettings) => void;
-}) {
-  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const speedPicker = useRef<HTMLSpanElement>(null);
-  // Look up models only when the settings form is visible. Wait for path edits to settle.
-  useEffect(() => {
-    let cancelled = false;
-    setCatalog(null);
-    setError("");
-    if (disabled || !cwd.trim()) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    const timer = setTimeout(() => {
-      api<ModelCatalog>(
-        `/machines/${machineId}/chat-models?cwd=${encodeURIComponent(cwd)}`,
-      )
-        .then((result) => {
-          if (!cancelled) setCatalog(result);
-        })
-        .catch((e) => {
-          if (!cancelled) setError((e as Error).message);
-        })
-        .finally(() => {
-          if (!cancelled) setLoading(false);
-        });
-    }, 450);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [machineId, cwd, disabled, attempt]);
+}
 
+export function ChatSettingsFields(props: SettingsProps) {
+  const permissions =
+    props.initialTarget === "permissions" || !usesAppServer(props.provider);
+  return (
+    <fieldset
+      className="chat-settings-fields chat-compact-settings"
+      disabled={props.disabled}
+    >
+      {permissions ? (
+        <ChatPermissionFields
+          key={`${props.machineId}/${props.provider}/${props.cwd}`}
+          {...props}
+          autoFocus
+        />
+      ) : (
+        <ChatModelFields {...props} />
+      )}
+    </fieldset>
+  );
+}
+
+function ChatModelFields({
+  provider,
+  machineId,
+  cwd,
+  value,
+  disabled,
+  initialTarget,
+  catalogState,
+  onChange,
+}: SettingsProps) {
+  const localState = useChatModelCatalog(
+    machineId,
+    provider,
+    cwd,
+    !catalogState && !disabled,
+  );
+  const { catalog, error, loading, reload } = catalogState ?? localState;
   const models = catalog?.models ?? [];
-  const findModel = (id: string | null) =>
-    models.find((model) => (id ? model.id === id : model.isDefault));
+  const findModel = (id: string | null) => {
+    const effective = id ?? catalog?.defaults?.model;
+    return models.find((model) =>
+      effective ? model.id === effective : model.isDefault,
+    );
+  };
   const selected = findModel(value.model);
   const inferenceAvailable = !!catalog?.inferenceControls;
-  const efforts = inferenceAvailable
-    ? (selected?.supportedReasoningEfforts ?? [])
-    : [];
+  const efforts = selected?.supportedReasoningEfforts ?? [];
   const canSetTier = inferenceAvailable && !!selected;
-  const supportsFast = canSetTier && !!selected?.supportsFast;
-  useEffect(() => {
-    // The speed control loads after the dialog opens. Transfer focus only
-    // while the user is still waiting at that control.
-    if (
-      canSetTier &&
-      initialTarget === "speed" &&
-      document.activeElement === speedPicker.current
-    ) {
-      speedPicker.current?.querySelector("select")?.focus();
-    }
-  }, [canSetTier, initialTarget]);
+  const supportsFast = canSetTier && selected.supportsFast === true;
 
   function selectModel(id: string | null) {
     const next = findModel(id);
@@ -113,112 +154,64 @@ export function ChatSettingsFields({
     });
   }
 
+  const deviceDefault: SettingChoice = { id: "", label: t("设备默认") };
+  const modelChoices: SettingChoice[] = [
+    deviceDefault,
+    ...models.map((m) => ({
+      id: m.id,
+      label: m.displayName || m.id,
+    })),
+  ];
+  if (value.model && !models.some((model) => model.id === value.model)) {
+    modelChoices.push({ id: value.model, label: value.model, disabled: true });
+  }
+
+  const effortChoices: SettingChoice[] = [
+    deviceDefault,
+    ...efforts.map((id) => ({
+      id,
+      label: t(reasoningLabel(id)),
+      description:
+        id === selected?.defaultReasoningEffort
+          ? t("{effort}（模型默认）", { effort: t(reasoningLabel(id)) })
+          : undefined,
+    })),
+  ];
+  if (value.reasoningEffort && !efforts.includes(value.reasoningEffort)) {
+    effortChoices.push({
+      id: value.reasoningEffort,
+      label: t(reasoningLabel(value.reasoningEffort)),
+      disabled: true,
+    });
+  }
+  const tierChoices: SettingChoice[] = [
+    deviceDefault,
+    { id: "default", label: t("标准") },
+  ];
+  if (supportsFast || value.serviceTier === "fast") {
+    tierChoices.push({ id: "fast", label: "Fast", disabled: !supportsFast });
+  }
+
   return (
-    <fieldset className="chat-settings-fields" disabled={disabled}>
-      <label className="chat-model-field">
-        {t("模型")}
-        <span className="chat-model-picker">
-          <select
-            aria-label={t("模型")}
-            data-dialog-autofocus={initialTarget === "model" || undefined}
-            value={value.model ?? ""}
-            onChange={(e) => selectModel(e.target.value || null)}
-          >
-            <option value="">{t("设备默认").toUpperCase()}</option>
-            {value.model && !models.some((m) => m.id === value.model) && (
-              <option value={value.model}>{value.model.toUpperCase()}</option>
-            )}
-            {models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {(model.displayName || model.id).toUpperCase()}
-              </option>
-            ))}
-          </select>
-          <ChevronDown size={14} aria-hidden="true" />
-        </span>
-      </label>
-      {loading && <span role="status">{t("正在读取设备模型…")}</span>}
+    <>
+      {initialTarget !== "speed" && (
+        <ChatSettingChoices
+          label="模型"
+          choices={modelChoices}
+          current={value.model ?? ""}
+          onSelect={(id) => selectModel(id || null)}
+          autoFocus
+        />
+      )}
+      {loading && <small role="status">{t("正在读取设备模型…")}</small>}
       {error && (
         <div className="chat-model-error">
           <span>{t(error)}</span>
-          <button
-            type="button"
-            aria-label={t("重新读取模型")}
-            onClick={() => setAttempt((v) => v + 1)}
-          >
+          <button type="button" aria-label={t("重新读取模型")} onClick={reload}>
             <RotateCw size={15} />
           </button>
         </div>
       )}
-      <div className="chat-model-options">
-        <label>
-          {t("思考强度")}
-          <span className="chat-model-picker">
-            <select
-              aria-label={t("思考强度")}
-              value={value.reasoningEffort ?? ""}
-              disabled={
-                !inferenceAvailable ||
-                !selected ||
-                (!efforts.length && !value.reasoningEffort)
-              }
-              onChange={(e) =>
-                onChange({ ...value, reasoningEffort: e.target.value || null })
-              }
-            >
-              <option value="">{t("设备默认")}</option>
-              {value.reasoningEffort &&
-                !efforts.includes(value.reasoningEffort) && (
-                  <option value={value.reasoningEffort} disabled>
-                    {t(reasoningLabel(value.reasoningEffort))}
-                  </option>
-                )}
-              {efforts.map((effort) => (
-                <option key={effort} value={effort}>
-                  {effort === selected?.defaultReasoningEffort
-                    ? t("{effort}（模型默认）", {
-                        effort: t(reasoningLabel(effort)),
-                      })
-                    : t(reasoningLabel(effort))}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={14} aria-hidden="true" />
-          </span>
-        </label>
-        <label>
-          {t("响应速度")}
-          <span
-            className="chat-model-picker"
-            ref={speedPicker}
-            tabIndex={initialTarget === "speed" ? -1 : undefined}
-            data-dialog-autofocus={initialTarget === "speed" || undefined}
-          >
-            <select
-              aria-label={t("响应速度")}
-              value={value.serviceTier ?? ""}
-              disabled={!canSetTier}
-              onChange={(e) =>
-                onChange({
-                  ...value,
-                  serviceTier: (e.target.value || null) as ServiceTier | null,
-                })
-              }
-            >
-              <option value="">{t("设备默认")}</option>
-              {(canSetTier || value.serviceTier === "default") && (
-                <option value="default">{t("标准")}</option>
-              )}
-              {(supportsFast || value.serviceTier === "fast") && (
-                <option value="fast" disabled={!supportsFast}>
-                  Fast
-                </option>
-              )}
-            </select>
-            <ChevronDown size={14} aria-hidden="true" />
-          </span>
-        </label>
-      </div>
       {catalog && !inferenceAvailable && (
         <small>{t("更新设备 Agent 后可选择思考强度和 Fast。")}</small>
       )}
@@ -227,33 +220,33 @@ export function ChatSettingsFields({
           {t("请选择设备列出的具体模型以查看思考强度和 Fast 选项。")}
         </small>
       )}
-      {inferenceAvailable && selected && !efforts.length && (
-        <small>{t("此模型未提供可选的思考强度。")}</small>
+      {inferenceAvailable && selected && initialTarget !== "speed" && (
+        <ChatSettingChoices
+          label="思考强度"
+          compact
+          choices={effortChoices}
+          current={value.reasoningEffort ?? ""}
+          onSelect={(id) => onChange({ ...value, reasoningEffort: id || null })}
+          disabled={effortChoices.length === 1}
+        />
       )}
-      {inferenceAvailable && selected && !supportsFast && (
-        <small>{t("此模型未提供 Fast。")}</small>
-      )}
-      <label>
-        {t("执行权限")}
-        <select
-          aria-label={t("执行权限")}
-          data-dialog-autofocus={initialTarget === "permissions" || undefined}
-          value={value.permissionMode}
-          onChange={(e) =>
+      {(initialTarget === "speed" || (inferenceAvailable && selected)) && (
+        <ChatSettingChoices
+          label="响应速度"
+          compact
+          disabled={!canSetTier}
+          choices={tierChoices}
+          current={value.serviceTier ?? ""}
+          onSelect={(id) =>
             onChange({
               ...value,
-              permissionMode: e.target.value as PermissionMode,
+              serviceTier: (id || null) as ServiceTier | null,
             })
           }
-        >
-          {Object.entries(permissionLabels).map(([key, label]) => (
-            <option value={key} key={key}>
-              {t(label)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <small>{t(descriptions[value.permissionMode])}</small>
-    </fieldset>
+          autoFocus={initialTarget === "speed"}
+        />
+      )}
+      {canSetTier && !supportsFast && <small>{t("此模型未提供 Fast。")}</small>}
+    </>
   );
 }

@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { ChevronRight, FolderOpen, MessageSquare, X } from "lucide-react";
 import type { MachineInfo } from "../../../packages/protocol-ts";
 import { api } from "./api";
-import type { ChatSummary } from "./chats";
+import {
+  providerNames,
+  type AppServerProvider,
+  type ChatSummary,
+} from "./chats";
 import { t } from "./i18n";
 import { ModalDialog } from "./ModalDialog";
 
@@ -132,15 +136,17 @@ function Threads({
 }
 
 export function CodexLibrary({
+  provider,
   machine,
   onOpen,
   onClose,
 }: {
+  provider: AppServerProvider;
   machine: MachineInfo;
   onOpen: (chat: ChatSummary) => void;
   onClose: () => void;
 }) {
-  const base = `/machines/${machine.id}/codex`;
+  const base = `/machines/${machine.id}/${provider}`;
   const projects = usePage(base + "/projects");
   const [project, setProject] = useState<Entry | null>(null);
   const [opening, setOpening] = useState("");
@@ -170,7 +176,9 @@ export function CodexLibrary({
     >
       <header className="device-manager-heading">
         <div>
-          <h2 id="codex-library-title">{t("本机 Codex 项目")}</h2>
+          <h2 id="codex-library-title">
+            {t("本机 {tool} 项目", { tool: providerNames[provider] })}
+          </h2>
           <small>{machine.name}</small>
         </div>
         <button

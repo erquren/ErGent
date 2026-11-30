@@ -165,6 +165,8 @@ enum ChatSupport {
     Controls,
     Inference,
     Library,
+    Providers,
+    Permissions,
 }
 struct AgentLink {
     chat_support: ChatSupport,

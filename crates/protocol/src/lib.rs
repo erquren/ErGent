@@ -357,12 +357,53 @@ impl Event {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatProvider {
+    #[default]
+    Codex,
+    Ercode,
+    Antigravity,
+    Claude,
+}
+
+impl ChatProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Ercode => "ercode",
+            Self::Antigravity => "antigravity",
+            Self::Claude => "claude",
+        }
+    }
+
+    pub fn is_codex(&self) -> bool {
+        *self == Self::Codex
+    }
+
+    pub fn uses_app_server(self) -> bool {
+        matches!(self, Self::Codex | Self::Ercode)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionMode {
     #[default]
     Default,
     OnRequest,
     AlwaysAllow,
+    FullAccess,
+}
+
+impl PermissionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::OnRequest => "onRequest",
+            Self::AlwaysAllow => "alwaysAllow",
+            Self::FullAccess => "fullAccess",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +419,8 @@ pub struct ChatSettings {
     pub model: Option<String>,
     #[serde(default)]
     pub permission_mode: PermissionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -408,10 +451,27 @@ pub struct ChatModel {
     pub is_default: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatModelDefaults {
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub service_tier: Option<String>,
+    pub sandbox: Option<String>,
+    pub approval_policy: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatOption {
     pub label: String,
     pub description: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatPermissionOption {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,19 +509,31 @@ pub struct CodexEntry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum ChatCommand {
+    ListPermissions {
+        provider: ChatProvider,
+        cwd: String,
+    },
     BrowseCodex {
+        #[serde(default, skip_serializing_if = "ChatProvider::is_codex")]
+        provider: ChatProvider,
         query: CodexQuery,
     },
     SyncCodex {
+        #[serde(default, skip_serializing_if = "ChatProvider::is_codex")]
+        provider: ChatProvider,
         thread_id: String,
         checkpoint: String,
     },
     Create {
+        #[serde(default, skip_serializing_if = "ChatProvider::is_codex")]
+        provider: ChatProvider,
         cwd: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings: Option<ChatSettings>,
     },
     Turn {
+        #[serde(default, skip_serializing_if = "ChatProvider::is_codex")]
+        provider: ChatProvider,
         cwd: String,
         thread_id: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -474,6 +546,8 @@ pub enum ChatCommand {
         settings: Option<ChatSettings>,
     },
     ListModels {
+        #[serde(default, skip_serializing_if = "ChatProvider::is_codex")]
+        provider: ChatProvider,
         cwd: String,
     },
     Steer {
@@ -497,6 +571,11 @@ pub enum ChatCommand {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum ChatEvent {
+    Permissions {
+        current_mode: Option<String>,
+        modes: Vec<ChatPermissionOption>,
+        details: Option<String>,
+    },
     CodexPage {
         entries: Vec<CodexEntry>,
         cursor: Option<String>,
@@ -513,6 +592,8 @@ pub enum ChatEvent {
     },
     Models {
         models: Vec<ChatModel>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        defaults: Option<ChatModelDefaults>,
     },
     TurnStarted {
         turn_id: String,

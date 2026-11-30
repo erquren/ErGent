@@ -8,7 +8,7 @@ use axum::{
 };
 use ergent_protocol::{
     decode_chat_attachments, normalize_name, AgentCommand, ChatCommand, ChatEvent, ChatFile,
-    ChatQuestion, ChatServiceTier, ChatSettings, PermissionMode,
+    ChatProvider, ChatQuestion, ChatServiceTier, ChatSettings, PermissionMode,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,9 +30,13 @@ pub fn router() -> Router<App> {
     Router::new()
         .route("/machines/{id}/chats", get(list).post(create))
         .route("/machines/{id}/chat-models", get(models))
-        .route("/machines/{id}/codex/projects", get(library::projects))
-        .route("/machines/{id}/codex/threads", get(library::threads))
-        .route("/machines/{id}/codex/threads/{thread}", post(library::open))
+        .route("/machines/{id}/chat-permissions", get(permissions))
+        .route("/machines/{id}/{provider}/projects", get(library::projects))
+        .route("/machines/{id}/{provider}/threads", get(library::threads))
+        .route(
+            "/machines/{id}/{provider}/threads/{thread}",
+            post(library::open),
+        )
         .route("/chats/{id}", get(history).patch(update))
         .route("/chats/{id}/images/{image}", get(image))
         .route("/chats/{id}/files/{file}", get(file))
@@ -63,14 +67,20 @@ fn conflict(message: &str) -> ApiError {
 
 fn summary(row: &SqliteRow, support: ChatSupport) -> Value {
     let status: &str = row.get("status");
+    let provider: &str = row.get("provider");
+    let uses_new_permissions = row.get::<bool, _>("requires_permission_controls")
+        || row.get::<Option<&str>, _>("provider_mode").is_some()
+        || row.get::<&str, _>("permission_mode") == "fullAccess";
     json!({
+        "provider":provider,"providerMode":row.get::<Option<&str>,_>("provider_mode"),
+        "permissionControls":support >= ChatSupport::Permissions,
         "id":row.get::<&str,_>("id"), "machineId":row.get::<&str,_>("machine_id"),
         "nativeThreadId":row.get::<Option<&str>,_>("native_checkpoint").and(row.get::<Option<&str>,_>("thread_id")),
         "cwd":row.get::<&str,_>("cwd"), "title":row.get::<&str,_>("title"), "status":status,
         "model":row.get::<Option<&str>,_>("model"),"permissionMode":row.get::<&str,_>("permission_mode"),
         "reasoningEffort":row.get::<Option<&str>,_>("reasoning_effort"),"serviceTier":row.get::<Option<&str>,_>("service_tier"),
         "activeTurnId":row.get::<Option<&str>,_>("active_turn"),"advanced":support >= ChatSupport::Controls,"archived":row.get::<bool,_>("archived"),
-        "canSend":!row.get::<bool,_>("archived") && matches!(status,"idle"|"failed"|"interrupted") && row.get::<Option<&str>,_>("thread_id").is_some()
+        "canSend":(provider == "codex" || support >= ChatSupport::Providers) && (!uses_new_permissions || support >= ChatSupport::Permissions) && !row.get::<bool,_>("archived") && matches!(status,"idle"|"failed"|"interrupted") && row.get::<Option<&str>,_>("thread_id").is_some()
     })
 }
 
@@ -111,14 +121,22 @@ async fn list(
     .fetch_all(&app.db)
     .await?;
     let support = chat_support(&app, &machine, &user).await;
+    let providers: &[&str] = if support >= ChatSupport::Providers {
+        &["codex", "ercode", "antigravity", "claude"]
+    } else {
+        &["codex"]
+    };
     Ok(Json(
-        json!({"data":{"codexLibrary":support >= ChatSupport::Library,"items":rows.iter().map(|row|summary(row,support)).collect::<Vec<_>>()}}),
+        json!({"data":{"providers":providers,"advanced":support >= ChatSupport::Controls,"permissionControls":support >= ChatSupport::Permissions,"codexLibrary":support >= ChatSupport::Library,"items":rows.iter().map(|row|summary(row,support)).collect::<Vec<_>>()}}),
     ))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Create {
+    provider_mode: Option<String>,
+    #[serde(default)]
+    provider: ChatProvider,
     title: String,
     cwd: String,
     model: Option<String>,
@@ -137,16 +155,18 @@ async fn create(
     let user = auth::identity(&app, &headers, true).await?.user;
     let title = normalize_name(&input.title).map_err(invalid)?;
     let settings = ChatSettings {
+        provider_mode: input.provider_mode,
         model: input.model,
         permission_mode: input.permission_mode,
         reasoning_effort: input.reasoning_effort,
         service_tier: input.service_tier,
     };
-    validate_settings(&settings)?;
-    let required = required_support(&settings);
-    let mode = mode_string(&settings.permission_mode);
+    let required = validate_provider_settings(input.provider, &settings)?;
+    let mode = settings.permission_mode.as_str();
     // Keep the original key for retries of requests created before inference settings existed.
-    let fingerprint = if required == ChatSupport::Inference {
+    let fingerprint = if !input.provider.is_codex() {
+        json!([input.provider, title, input.cwd, settings])
+    } else if settings.reasoning_effort.is_some() || settings.service_tier.is_some() {
         json!([
             title,
             input.cwd,
@@ -210,8 +230,8 @@ async fn create(
     let id = Uuid::new_v4().to_string();
     let row = sqlx::query(
         "INSERT INTO chats(id,machine_id,title,cwd,status,connection_id,updated_at,create_key,
-                           model,permission_mode,create_fingerprint,reasoning_effort,service_tier)
-         VALUES(?,?,?,?,'creating',?,?,?,?,?,?,?,?) RETURNING *",
+                           model,permission_mode,create_fingerprint,reasoning_effort,service_tier,provider,provider_mode)
+         VALUES(?,?,?,?,'creating',?,?,?,?,?,?,?,?,?,?) RETURNING *",
     )
     .bind(&id)
     .bind(&machine)
@@ -225,6 +245,8 @@ async fn create(
     .bind(fingerprint)
     .bind(&settings.reasoning_effort)
     .bind(tier_string(settings.service_tier.as_ref()))
+    .bind(input.provider.as_str())
+    .bind(&settings.provider_mode)
     .fetch_one(&mut *tx)
     .await?;
     commit_command(
@@ -233,6 +255,7 @@ async fn create(
         AgentCommand::Chat {
             chat_id: id,
             command: ChatCommand::Create {
+                provider: input.provider,
                 cwd: input.cwd,
                 settings: (support >= ChatSupport::Controls).then_some(settings),
             },
@@ -506,10 +529,20 @@ async fn submit(app: App, id: String, request: Request, steer: bool) -> Reply {
         }
         capacity(&mut tx, machine).await?;
     }
-    let mut required = required_support(&settings);
+    let provider = stored_provider(&chat)?;
+    if steer && !provider.uses_app_server() {
+        return Err(conflict("请等待当前任务结束后再发送消息"));
+    }
+    let mut required = validate_provider_settings(provider, &settings)?;
+    // Older Agents may inherit a previously selected mode on native resume.
+    // Require a capable Agent until it has completed a turn with the new settings.
+    let explicit_permissions = required == ChatSupport::Permissions;
+    if chat.get::<bool, _>("requires_permission_controls") {
+        required = ChatSupport::Permissions;
+    }
     let native = chat.get::<Option<&str>, _>("native_checkpoint").is_some();
     if native {
-        required = ChatSupport::Library;
+        required = required.max(ChatSupport::Library);
     }
     if steer || !input.files.is_empty() {
         required = required.max(ChatSupport::Controls);
@@ -555,8 +588,18 @@ async fn submit(app: App, id: String, request: Request, steer: bool) -> Reply {
     } else {
         sqlx::query("INSERT INTO chat_events(chat_id,kind,text,images,files,request_id,request_hash) VALUES(?,'user',?,?,?,?,?)")
             .bind(&id).bind(&input.text).bind(json!(urls).to_string()).bind(json!(files).to_string()).bind(request_id).bind(digest).execute(&mut *tx).await?;
-        sqlx::query("UPDATE chats SET status='running',connection_id=?,active_turn=NULL,updated_at=? WHERE id=?").bind(connection).bind(storage::now()).bind(&id).execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE chats SET status='running',connection_id=?,active_turn=NULL,updated_at=?,
+                     requires_permission_controls=requires_permission_controls OR ? WHERE id=?",
+        )
+        .bind(connection)
+        .bind(storage::now())
+        .bind(explicit_permissions)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
         ChatCommand::Turn {
+            provider,
             native,
             cwd: chat.get("cwd"),
             thread_id,
@@ -674,7 +717,9 @@ pub async fn record(
     };
     let status = row.get::<&str, _>("status");
     let (kind, text, next) = match event {
-        ChatEvent::Models { .. } | ChatEvent::CodexPage { .. } => return Ok(()),
+        ChatEvent::Models { .. } | ChatEvent::Permissions { .. } | ChatEvent::CodexPage { .. } => {
+            return Ok(())
+        }
         ChatEvent::CodexMessage {
             turn,
             item,
@@ -821,11 +866,14 @@ pub async fn record(
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query("UPDATE chats SET status=?,connection_id=?,updated_at=?,active_turn=CASE WHEN ? THEN active_turn END WHERE id=?")
+    sqlx::query("UPDATE chats SET status=?,connection_id=?,updated_at=?,active_turn=CASE WHEN ? THEN active_turn END,
+        requires_permission_controls=CASE WHEN ? AND provider_mode IS NULL AND permission_mode!='fullAccess'
+        THEN 0 ELSE requires_permission_controls END WHERE id=?")
         .bind(next)
         .bind(active.then_some(connection))
         .bind(storage::now())
         .bind(active)
+        .bind(kind == "completed")
         .bind(id)
         .execute(&mut *tx)
         .await?;

@@ -50,16 +50,26 @@ fn entry(row: &Value, project: bool) -> Result<CodexEntry> {
     })
 }
 
-async fn visible_thread(codex: &mut Codex, id: &str) -> Result<CodexEntry> {
+async fn visible_thread<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    codex: &mut Rpc<R, W>,
+    id: &str,
+) -> Result<CodexEntry> {
     Uuid::parse_str(id).context("无效 thread ID")?;
     let mut params = thread_query();
     params["includedThreadIds"] = json!([id]);
-    let page = codex.setup_call(2, "thread/list", params).await?;
-    let row = data(&page)?
-        .iter()
-        .find(|t| t["id"] == id)
-        .context("当前 Codex 账号中找不到此会话")?;
-    entry(row, false)
+    // ErCode 0.169 ignores includedThreadIds. Keep the same account filters
+    // while paging until the requested thread is found.
+    params["limit"] = json!(100);
+    let mut visited = HashSet::new();
+    loop {
+        let page = codex.setup_call(2, "thread/list", params.clone()).await?;
+        if let Some(row) = data(&page)?.iter().find(|t| t["id"] == id) {
+            return entry(row, false);
+        }
+        let cursor = next(&page).context("当前账号中找不到此会话")?;
+        ensure!(visited.insert(cursor.clone()), "会话列表分页未推进");
+        params["cursor"] = json!(cursor);
+    }
 }
 
 pub(super) async fn check_resume(codex: &mut Codex, id: &str) -> Result<()> {
@@ -253,13 +263,57 @@ async fn sync(
 
 pub(super) async fn run(command: ChatCommand, out: &Output) -> Result<ChatEvent> {
     let cwd = std::env::current_dir()?;
-    let (_child, mut codex) = initialized(cwd.to_str().context("无效工作目录")?, true).await?;
+    let provider = match &command {
+        ChatCommand::BrowseCodex { provider, .. } | ChatCommand::SyncCodex { provider, .. } => {
+            *provider
+        }
+        _ => unreachable!(),
+    };
+    let (_child, mut codex) =
+        initialized(provider, cwd.to_str().context("无效工作目录")?, true).await?;
     match command {
-        ChatCommand::BrowseCodex { query } => browse(&mut codex, query).await,
+        ChatCommand::BrowseCodex { query, .. } => browse(&mut codex, query).await,
         ChatCommand::SyncCodex {
+            provider: _,
             thread_id,
             checkpoint,
         } => sync(&mut codex, thread_id, &checkpoint, out).await,
         _ => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ercode_finds_older_threads_within_the_current_account() {
+        let (client, server) = tokio::io::duplex(8192);
+        let (r, w) = tokio::io::split(client);
+        let (sr, sw) = tokio::io::split(server);
+        let mut client = Rpc::new(r, w);
+        let mut server = Rpc::new(sr, sw);
+        let target = Uuid::new_v4().to_string();
+        let serve = async {
+            for (cursor, data, next) in [
+                (Value::Null, json!([{"id":"other"}]), json!("p2")),
+                (
+                    json!("p2"),
+                    json!([{"id":target,"cwd":"/work"}]),
+                    Value::Null,
+                ),
+            ] {
+                let req = server.read().await.unwrap();
+                assert_eq!(req["method"], "thread/list");
+                assert_eq!(req["params"]["currentAccountOnly"], true);
+                assert_eq!(req["params"]["cursor"], cursor);
+                server
+                    .write(json!({"id":req["id"],"result":{"data":data,"nextCursor":next}}))
+                    .await
+                    .unwrap();
+            }
+        };
+        let (found, ()) = tokio::join!(visible_thread(&mut client, &target), serve);
+        assert_eq!(found.unwrap().id, target);
     }
 }

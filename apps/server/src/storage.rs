@@ -101,6 +101,30 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
             .execute(&mut *tx)
             .await?;
     }
+    if sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM pragma_table_info('chats') WHERE name='provider'",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+        == 0
+    {
+        sqlx::raw_sql(include_str!("../../../migrations/0010_chat_provider.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    if sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM pragma_table_info('chats') WHERE name='provider_mode'",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+        == 0
+    {
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/0011_chat_provider_mode.sql"
+        ))
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(db)
 }

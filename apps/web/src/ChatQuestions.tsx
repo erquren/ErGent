@@ -4,11 +4,13 @@ import { t } from "./i18n";
 import type { ChatQuestion } from "./chats";
 
 export function ChatQuestions({
+  tool,
   questions,
   disabled,
   onAnswer,
 }: {
   questions: ChatQuestion[];
+  tool: string;
   disabled: boolean;
   onAnswer: (answers: Record<string, string[]>) => void;
 }) {
@@ -30,7 +32,7 @@ export function ChatQuestions({
     >
       <h2>
         <ListChecks size={17} />
-        {t("Codex 需要你选择")}
+        {t("{tool} 需要你选择", { tool })}
       </h2>
       <div className="chat-question-fields">
         {questions.map((q) => {

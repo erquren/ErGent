@@ -112,115 +112,369 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
-async fn opening_a_native_chat_is_scoped_and_resumes_the_same_thread() {
-    use ergent_protocol::{CodexEntry, CodexQuery};
-    let mut f = Fixture::new(ChatSupport::Library).await;
-    let native = Uuid::new_v4().to_string();
-    let path = format!("/machines/device/codex/threads/{native}");
+async fn permission_discovery_is_scoped_to_the_owner_provider_and_directory() {
+    let mut f = Fixture::new(ChatSupport::Permissions).await;
+    let path = "/machines/device/chat-permissions?provider=antigravity&cwd=/work";
     assert_eq!(
-        f.get("/machines/device/codex/projects", "bob")
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        f.get(path, "bob").send().await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
+    let pending = tokio::spawn(read_json(f.get(path, "alice")));
+    let Some(AgentCommand::Chat {
+        chat_id,
+        command: ChatCommand::ListPermissions { provider, cwd },
+    }) = f.commands.recv().await
+    else {
+        panic!("expected permissions lookup");
+    };
+    assert_eq!(provider, ChatProvider::Antigravity);
+    assert_eq!(cwd, "/work");
+    lookup_response(
+        &f.app,
+        "device",
+        "link",
+        &chat_id,
+        ChatEvent::Permissions {
+            current_mode: Some("plan".into()),
+            modes: vec![ergent_protocol::ChatPermissionOption {
+                id: "plan".into(),
+                label: "Plan".into(),
+                description: None,
+            }],
+            details: None,
+        },
+    )
+    .await;
+    let data = pending.await.unwrap();
+    assert_eq!(data["data"]["currentMode"], "plan");
+    assert_eq!(data["data"]["modes"][0]["id"], "plan");
+}
 
-    let mut chat_id = String::new();
-    for attempt in 0..2 {
-        let pending = tokio::spawn(read_json(f.post(&path, &json!({}))));
-        let Some(AgentCommand::Chat {
-            chat_id: lookup,
-            command:
-                ChatCommand::BrowseCodex {
-                    query: CodexQuery::Thread { id },
-                },
-        }) = f.commands.recv().await
-        else {
-            panic!("expected lookup")
+#[tokio::test]
+async fn permission_settings_survive_reopen_and_require_a_capable_agent() {
+    for provider in [
+        ChatProvider::Codex,
+        ChatProvider::Ercode,
+        ChatProvider::Antigravity,
+        ChatProvider::Claude,
+    ] {
+        let mut f = Fixture::new(ChatSupport::Permissions).await;
+        let (field, selected, reset) = if provider.uses_app_server() {
+            ("permissionMode", "fullAccess", json!("default"))
+        } else {
+            ("providerMode", "plan", Value::Null)
         };
-        assert_eq!(id, native);
-        lookup_response(
-            &f.app,
-            "device",
-            "link",
-            &lookup,
-            ChatEvent::CodexPage {
-                entries: vec![CodexEntry {
-                    id: native.clone(),
-                    title: "Existing thread".into(),
-                    cwd: "/work".into(),
-                }],
-                cursor: None,
-            },
-        )
-        .await;
-        let data = pending.await.unwrap();
-        assert_eq!(data["data"]["nativeThreadId"], native);
-        let id = data["data"]["id"].as_str().unwrap();
+        let mut body = json!({"cwd":"/work","title":"Permissions","provider":provider});
+        body[field] = json!(selected);
+        let route = "/machines/device/chats";
+        let created = read_json(f.post(route, &body)).await;
+        let id = created["data"]["id"].as_str().unwrap();
+        assert_eq!(created["data"][field], selected);
         let Some(AgentCommand::Chat {
             command:
-                ChatCommand::SyncCodex {
-                    thread_id,
-                    checkpoint,
+                ChatCommand::Create {
+                    settings: Some(settings),
+                    ..
                 },
             ..
         }) = f.commands.recv().await
         else {
-            panic!("expected native history")
+            panic!("expected create");
         };
-        assert_eq!(thread_id, native);
-        if attempt == 0 {
-            chat_id = id.to_owned();
-            assert!(checkpoint.is_empty());
-        } else {
-            assert_eq!(id, chat_id);
-            assert_eq!(checkpoint, "past");
-        }
-        f.record(
-            id,
-            ChatEvent::CodexMessage {
-                turn: "past".into(),
-                item: "question".into(),
-                part: 0,
-                assistant: false,
-                text: "Earlier prompt".into(),
-            },
-        )
-        .await;
-        f.record(
-            id,
-            ChatEvent::CodexCheckpoint {
-                turn: "past".into(),
-            },
-        )
-        .await;
+        assert_eq!(serde_json::to_value(&settings).unwrap()[field], selected);
         f.record(
             id,
             ChatEvent::Ready {
-                thread_id: native.clone(),
+                thread_id: String::new(),
             },
         )
         .await;
-    }
-    let history = read_json(f.get(&format!("/chats/{chat_id}"), "alice")).await;
-    assert_eq!(
-        history["data"]["events"]
-            .as_array()
+        let path = format!("/chats/{id}");
+        assert_eq!(
+            read_json(f.get(&path, "alice")).await["data"]["chat"][field],
+            selected
+        );
+        let turn = || json!({"requestId":Uuid::new_v4(),"text":"test"});
+        read_json(f.post(&format!("{path}/turn"), &turn())).await;
+        assert!(
+            matches!(f.commands.recv().await, Some(AgentCommand::Chat {command:ChatCommand::Turn {settings:Some(s),..},..}) if s == settings)
+        );
+        f.record(
+            id,
+            ChatEvent::Ready {
+                thread_id: "native".into(),
+            },
+        )
+        .await;
+        f.record(id, ChatEvent::Completed).await;
+        f.app
+            .hub
+            .lock()
+            .await
+            .agents
+            .get_mut("device")
             .unwrap()
-            .iter()
-            .filter(|e| e["kind"] == "user")
-            .count(),
-        1
-    );
-    read_json(f.post(
-        &format!("/chats/{chat_id}/turn"),
-        &json!({"text":"Continue","requestId":Uuid::new_v4()}),
-    ))
-    .await;
-    assert!(
-        matches!(f.commands.recv().await,Some(AgentCommand::Chat{command:ChatCommand::Turn{thread_id,native:true,..},..}) if thread_id==native)
-    );
+            .chat_support = ChatSupport::Providers;
+        assert_eq!(
+            read_json(f.get(&path, "alice")).await["data"]["chat"]["canSend"],
+            false
+        );
+        assert_eq!(
+            f.post(
+                &format!("{path}/turn"),
+                &json!({"requestId":Uuid::new_v4(),"text":"test"})
+            )
+            .send()
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            f.post(route, &body).send().await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        let restored =
+            read_json(f.write(&path, &json!({(field):reset}), reqwest::Method::PATCH)).await;
+        assert_eq!(restored["data"][field], reset);
+        assert_eq!(restored["data"]["canSend"], false);
+        f.app
+            .hub
+            .lock()
+            .await
+            .agents
+            .get_mut("device")
+            .unwrap()
+            .chat_support = ChatSupport::Permissions;
+        read_json(f.post(&format!("{path}/turn"), &turn())).await;
+        assert!(
+            matches!(f.commands.recv().await, Some(AgentCommand::Chat {command:ChatCommand::Turn {settings:Some(s),..},..}) if s == ChatSettings::default())
+        );
+        f.record(id, ChatEvent::Completed).await;
+        f.app
+            .hub
+            .lock()
+            .await
+            .agents
+            .get_mut("device")
+            .unwrap()
+            .chat_support = ChatSupport::Providers;
+        assert_eq!(
+            read_json(f.get(&path, "alice")).await["data"]["chat"]["canSend"],
+            true
+        );
+    }
+}
+
+#[tokio::test]
+async fn opening_a_native_chat_is_scoped_and_resumes_the_same_thread() {
+    use ergent_protocol::{CodexEntry, CodexQuery};
+    let mut f = Fixture::new(ChatSupport::Providers).await;
+    let native = Uuid::new_v4().to_string();
+    let mut ids = std::collections::HashSet::new();
+    for provider in [ChatProvider::Codex, ChatProvider::Ercode] {
+        let path = format!("/machines/device/{}/threads/{native}", provider.as_str());
+        assert_eq!(
+            f.get(
+                &format!("/machines/device/{}/projects", provider.as_str()),
+                "bob"
+            )
+            .send()
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        let mut chat_id = String::new();
+        for attempt in 0..2 {
+            let pending = tokio::spawn(read_json(f.post(&path, &json!({}))));
+            let Some(AgentCommand::Chat {
+                chat_id: lookup,
+                command:
+                    ChatCommand::BrowseCodex {
+                        provider: listed_provider,
+                        query: CodexQuery::Thread { id },
+                    },
+            }) = f.commands.recv().await
+            else {
+                panic!("expected lookup")
+            };
+            assert_eq!(listed_provider, provider);
+            assert_eq!(id, native);
+            lookup_response(
+                &f.app,
+                "device",
+                "link",
+                &lookup,
+                ChatEvent::CodexPage {
+                    entries: vec![CodexEntry {
+                        id: native.clone(),
+                        title: "Existing thread".into(),
+                        cwd: "/work".into(),
+                    }],
+                    cursor: None,
+                },
+            )
+            .await;
+            let data = pending.await.unwrap();
+            assert_eq!(data["data"]["nativeThreadId"], native);
+            let id = data["data"]["id"].as_str().unwrap();
+            let Some(AgentCommand::Chat {
+                command:
+                    ChatCommand::SyncCodex {
+                        provider: synced_provider,
+                        thread_id,
+                        checkpoint,
+                    },
+                ..
+            }) = f.commands.recv().await
+            else {
+                panic!("expected native history")
+            };
+            assert_eq!(synced_provider, provider);
+            assert_eq!(data["data"]["provider"], provider.as_str());
+            assert_eq!(thread_id, native);
+            if attempt == 0 {
+                chat_id = id.to_owned();
+                assert!(checkpoint.is_empty());
+            } else {
+                assert_eq!(id, chat_id);
+                assert_eq!(checkpoint, "past");
+            }
+            f.record(
+                id,
+                ChatEvent::CodexMessage {
+                    turn: "past".into(),
+                    item: "question".into(),
+                    part: 0,
+                    assistant: false,
+                    text: "Earlier prompt".into(),
+                },
+            )
+            .await;
+            f.record(
+                id,
+                ChatEvent::CodexCheckpoint {
+                    turn: "past".into(),
+                },
+            )
+            .await;
+            f.record(
+                id,
+                ChatEvent::Ready {
+                    thread_id: native.clone(),
+                },
+            )
+            .await;
+        }
+        let history = read_json(f.get(&format!("/chats/{chat_id}"), "alice")).await;
+        assert_eq!(
+            history["data"]["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["kind"] == "user")
+                .count(),
+            1
+        );
+        read_json(f.post(
+            &format!("/chats/{chat_id}/turn"),
+            &json!({"text":"Continue","requestId":Uuid::new_v4()}),
+        ))
+        .await;
+        assert!(
+            matches!(f.commands.recv().await,Some(AgentCommand::Chat{command:ChatCommand::Turn{provider:p,thread_id,native:true,..},..}) if p==provider && thread_id==native)
+        );
+        assert!(ids.insert(chat_id));
+    }
+}
+
+#[tokio::test]
+async fn provider_is_pinned_across_turns_and_checked_on_reconnect() {
+    for provider in [ChatProvider::Antigravity, ChatProvider::Claude] {
+        let mut f = Fixture::new(ChatSupport::Providers).await;
+        let key = Uuid::new_v4().to_string();
+        let body = json!({"provider":provider,"cwd":"/work","title":"Chat"});
+        let route = "/machines/device/chats";
+        let created = read_json(f.post(route, &body).header("idempotency-key", &key)).await;
+        let id = created["data"]["id"].as_str().unwrap();
+        assert_eq!(created["data"]["provider"], provider.as_str());
+        assert!(
+            matches!(f.commands.recv().await,Some(AgentCommand::Chat{command: ChatCommand::Create{provider:p,..},..}) if p==provider)
+        );
+        let codex = json!({"cwd":"/work","title":"Chat"});
+        assert_eq!(
+            f.post(route, &codex)
+                .header("idempotency-key", &key)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let path = format!("/chats/{id}");
+        assert_eq!(
+            f.write(&path, &json!({"model":"wrong"}), reqwest::Method::PATCH)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        f.record(
+            id,
+            ChatEvent::Ready {
+                thread_id: String::new(),
+            },
+        )
+        .await;
+        assert_eq!(
+            f.write(&path, &json!({"model":"wrong"}), reqwest::Method::PATCH)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let turn = || json!({"requestId":Uuid::new_v4().to_string(),"text":"hello","images":[]});
+        for thread in ["", "native-id"] {
+            read_json(f.post(&format!("{path}/turn"), &turn())).await;
+            assert!(
+                matches!(f.commands.recv().await,Some(AgentCommand::Chat{command: ChatCommand::Turn{provider:p,thread_id,..},..}) if p==provider && thread_id==thread)
+            );
+            f.record(
+                id,
+                ChatEvent::Ready {
+                    thread_id: "native-id".into(),
+                },
+            )
+            .await;
+            f.record(id, ChatEvent::Completed).await;
+        }
+        f.app
+            .hub
+            .lock()
+            .await
+            .agents
+            .get_mut("device")
+            .unwrap()
+            .chat_support = ChatSupport::Library;
+        let history = read_json(f.get(&path, "alice")).await;
+        assert_eq!(history["data"]["chat"]["canSend"], false);
+        assert_eq!(
+            f.post(&format!("{path}/turn"), &turn())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            f.post(route, &body).send().await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+    }
 }
 
 #[tokio::test]
@@ -526,7 +780,11 @@ async fn chat_controls_preserve_acknowledgements_and_attachment_access() {
     ));
     let Some(AgentCommand::Chat {
         chat_id: query_id,
-        command: ChatCommand::ListModels { cwd },
+        command:
+            ChatCommand::ListModels {
+                provider: ChatProvider::Codex,
+                cwd,
+            },
     }) = f.commands.recv().await
     else {
         panic!("model request")
@@ -538,6 +796,7 @@ async fn chat_controls_preserve_acknowledgements_and_attachment_access() {
         "link",
         &query_id,
         ChatEvent::Models {
+            defaults: None,
             models: vec![ergent_protocol::ChatModel {
                 id: "my-model".into(),
                 label: "My Model".into(),

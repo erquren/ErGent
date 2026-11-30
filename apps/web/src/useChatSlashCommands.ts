@@ -22,6 +22,8 @@ export function useChatSlashCommands(
   run: (name: ChatSlashCommand) => void,
   canCreate: boolean,
   canResume: boolean,
+  canConfigure: boolean,
+  canConfigurePermissions: boolean,
 ) {
   const id = useId();
   const [index, setIndex] = useState(0);
@@ -35,7 +37,10 @@ export function useChatSlashCommands(
   const name = "/" + token;
   const hasArgs = !!match?.[2]?.trim();
   const available = (command: ChatSlashCommand) =>
-    (command !== "/new" || canCreate) && (command !== "/resume" || canResume);
+    (command !== "/new" || canCreate) &&
+    (command !== "/resume" || canResume) &&
+    (command !== "/permissions" || canConfigurePermissions) &&
+    (canConfigure || !["/model", "/fast"].includes(command));
   const pending = !dismissed && !!match && (!hasArgs || isCommand(name));
   const entries =
     !pending || hasArgs

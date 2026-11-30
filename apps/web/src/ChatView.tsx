@@ -1,32 +1,32 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   Layers3,
-  ChevronDown,
   Check,
   CircleAlert,
   Folder,
   FileText,
-  Paperclip,
-  Settings2,
   Loader,
   MessagesSquare,
   ShieldCheck,
   Square,
   Terminal,
-  X,
 } from "lucide-react";
 import { api } from "./api";
 import { randomId } from "./browser";
 import { t } from "./i18n";
 import {
-  permissionLabels,
-  reasoningLabel,
+  providerNames,
+  usesAppServer,
   type ChatEvent,
   type ChatSummary,
   type ChatSettings,
 } from "./chats";
-import { ChatSettingsFields, type ChatSettingsTarget } from "./ChatSettings";
+import { useChatModelCatalog, type ChatSettingsTarget } from "./ChatSettings";
+import {
+  ChatComposerToolbar,
+  ChatComposerSettingsDialog,
+} from "./ChatComposerToolbar";
 import { ChatSlashMenu } from "./ChatSlashMenu";
 import { ChatStatusDialog } from "./ChatStatusDialog";
 import {
@@ -34,22 +34,17 @@ import {
   type ChatSlashCommand,
 } from "./useChatSlashCommands";
 import { ChatQuestions } from "./ChatQuestions";
-import { ModalDialog } from "./ModalDialog";
+import { ChatDraftAttachments } from "./ChatDraftAttachments";
 import {
-  imageLimit,
   attachmentLimit,
-  totalAttachmentBytes,
-  isChatImage,
-  prepareFile,
+  prepareAttachments,
   type DraftFile,
-  prepareImage,
-  totalImageBytes,
   type DraftImage,
 } from "./chat-images";
 import "./chat.css";
 
 const statusLabels: Record<ChatSummary["status"], string> = {
-  creating: "正在连接 Codex",
+  creating: "正在连接 {tool}",
   idle: "就绪",
   running: "执行中",
   approval: "等待审批",
@@ -59,7 +54,7 @@ const statusLabels: Record<ChatSummary["status"], string> = {
 };
 const eventLabels: Partial<Record<ChatEvent["kind"], string>> = {
   steer_failed: "追加未送达",
-  question: "Codex 提问",
+  question: "{tool} 提问",
   question_resolved: "已回答",
   approval: "请求审批",
   approval_resolved: "审批已处理",
@@ -131,6 +126,14 @@ const AssistantText = memo(function AssistantText({ text }: { text: string }) {
   );
 });
 
+export interface InitialChatDraft {
+  text: string;
+  images: DraftImage[];
+  files: DraftFile[];
+  requestId: string;
+  autoSend?: boolean;
+}
+
 export function ChatView({
   initial,
   online,
@@ -138,6 +141,9 @@ export function ChatView({
   onSnapshot,
   onNewChat,
   onResumeChat,
+  initialDraft,
+  onDraftChange,
+  onDraftSent,
 }: {
   initial: ChatSummary;
   online: boolean;
@@ -145,29 +151,52 @@ export function ChatView({
   onSnapshot: (chat: ChatSummary) => void;
   onNewChat?: (cwd: string) => void;
   onResumeChat?: () => void;
+  initialDraft?: InitialChatDraft;
+  onDraftChange?: (draft: InitialChatDraft) => void;
+  onDraftSent?: (requestId: string) => void;
 }) {
   const [chat, setChat] = useState(initial);
   const [events, setEvents] = useState<ChatEvent[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [syncError, setSyncError] = useState("");
   const [error, setError] = useState("");
-  const [text, setText] = useState("");
-  const [images, setImages] = useState<DraftImage[]>([]);
-  const [files, setFiles] = useState<DraftFile[]>([]);
+  const [text, setText] = useState(initialDraft?.text ?? "");
+  const [images, setImages] = useState<DraftImage[]>(
+    initialDraft?.images ?? [],
+  );
+  const [files, setFiles] = useState<DraftFile[]>(initialDraft?.files ?? []);
   const [draggingFiles, setDraggingFiles] = useState(false);
-  const [options, setOptions] = useState<ChatSettings | null>(null);
-  const [settingsTarget, setSettingsTarget] = useState<ChatSettingsTarget>();
+  const [settingsTarget, setSettingsTarget] =
+    useState<ChatSettingsTarget | null>(null);
   const [showStatus, setShowStatus] = useState(false);
   const [busy, setBusy] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const lock = useRef(false);
   const imageLock = useRef(false);
-  const draftId = useRef("");
+  const draftId = useRef(initialDraft?.requestId ?? "");
+  const keepingFirstDraft = useRef(!!initialDraft);
+  const previousFirstDraft = useRef(initialDraft?.requestId);
+  const pendingFirstTurn = useRef(
+    initialDraft?.autoSend === false ? null : initialDraft?.requestId,
+  );
+  const settingsRevision = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const refresh = useRef(() => {});
   const path = `/chats/${chat.id}`;
+  const provider = chat.provider ?? "codex";
+  const appServer = usesAppServer(provider);
+  const catalogState = useChatModelCatalog(
+    chat.machineId,
+    provider,
+    chat.cwd,
+    online && appServer && chat.advanced === true,
+  );
+  const hasSettings =
+    appServer || chat.permissionControls === true || !!chat.providerMode;
+  const tool = providerNames[provider];
+  const statusLabel = t(statusLabels[chat.status], { tool });
 
   useEffect(() => {
     let disposed = false;
@@ -184,11 +213,14 @@ export function ChatView({
       clearTimeout(timer);
       pending = true;
       let delay = 3000;
+      const revision = settingsRevision.current;
       try {
         const data = await api<ChatPageData>(`${path}?after=${cursor}`);
         if (disposed) return;
-        setChat(data.chat);
-        onSnapshot(data.chat);
+        if (revision === settingsRevision.current) {
+          setChat(data.chat);
+          onSnapshot(data.chat);
+        }
         setSyncError("");
         if (data.events.length) {
           cursor = data.events[data.events.length - 1].id;
@@ -227,15 +259,19 @@ export function ChatView({
 
   const canEdit = !busy && !preparing;
   const active = ["running", "approval", "question"].includes(chat.status);
-  const modelDetails = [
-    chat.reasoningEffort && t(reasoningLabel(chat.reasoningEffort)),
-    chat.serviceTier && (chat.serviceTier === "fast" ? "Fast" : t("标准")),
-    t(permissionLabels[chat.permissionMode ?? "default"]),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const settings: ChatSettings = {
+    model: chat.model ?? null,
+    permissionMode: chat.permissionMode ?? "default",
+    providerMode: chat.providerMode ?? null,
+    reasoningEffort: chat.reasoningEffort ?? null,
+    serviceTier: chat.serviceTier ?? null,
+  };
   const canSteer =
-    chat.status === "running" && !!chat.activeTurnId && chat.advanced === true;
+    appServer &&
+    !keepingFirstDraft.current &&
+    chat.status === "running" &&
+    !!chat.activeTurnId &&
+    chat.advanced === true;
   const canSend =
     online &&
     loaded &&
@@ -243,15 +279,35 @@ export function ChatView({
     (chat.canSend || canSteer) &&
     canEdit &&
     (!!text.trim() || images.length > 0 || files.length > 0);
-  function openSettings(target?: ChatSettingsTarget) {
+  function openSettings(target: ChatSettingsTarget) {
     setError("");
     setSettingsTarget(target);
-    setOptions({
-      model: chat.model ?? null,
-      permissionMode: chat.permissionMode ?? "default",
-      reasoningEffort: chat.reasoningEffort ?? null,
-      serviceTier: chat.serviceTier ?? null,
-    });
+  }
+  async function saveSettings(next: ChatSettings) {
+    if (lock.current) return false;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const changes = Object.fromEntries(
+        (Object.keys(next) as (keyof ChatSettings)[])
+          .filter((key) => settings[key] !== next[key])
+          .map((key) => [key, next[key]]),
+      );
+      if (!Object.keys(changes).length) return true;
+      const updated = await api<ChatSummary>(path, "PATCH", changes);
+      settingsRevision.current++;
+      setChat(updated);
+      onUpdate(updated);
+      refresh.current();
+      return true;
+    } catch (err) {
+      setError((err as Error).message);
+      return false;
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
   }
   function runCommand(command: ChatSlashCommand) {
     switch (command) {
@@ -278,53 +334,24 @@ export function ChatView({
     runCommand,
     !!onNewChat,
     !!onResumeChat,
+    appServer,
+    hasSettings,
   );
   async function attach(incoming: File[]) {
     if (!incoming.length || lock.current || imageLock.current) return;
     setError("");
-    const photos = incoming.filter(isChatImage);
-    const documents = incoming.filter((file) => !isChatImage(file));
-    if (documents.length && !chat.advanced) {
-      setError("请更新设备上的 Agent 以发送文件");
-      return;
-    }
-    if (incoming.length + files.length + images.length > attachmentLimit) {
-      setError("每条消息最多添加 8 个附件");
-      return;
-    }
-    if (photos.length + images.length > imageLimit) {
-      setError("每条消息最多添加 4 张图片");
-      return;
-    }
     imageLock.current = true;
     setPreparing(true);
     try {
-      const documentBytes =
-        files.reduce((sum, f) => sum + f.bytes, 0) +
-        documents.reduce((sum, f) => sum + f.size, 0);
-      const imageBytes = images.reduce((sum, i) => sum + i.bytes, 0);
-      if (
-        documentBytes + imageBytes > totalAttachmentBytes ||
-        (photos.length && documentBytes + imageBytes === totalAttachmentBytes)
-      )
-        throw new Error("附件总大小超过 20 MiB");
-      let remaining = Math.min(
-        totalImageBytes - imageBytes,
-        totalAttachmentBytes - documentBytes - imageBytes,
+      const next = await prepareAttachments(
+        incoming,
+        images,
+        files,
+        chat.advanced === true,
       );
-      const next: DraftImage[] = [];
-      for (let index = 0; index < photos.length; index++) {
-        const image = await prepareImage(
-          photos[index],
-          Math.floor(remaining / (photos.length - index)),
-        );
-        remaining -= image.bytes;
-        next.push(image);
-      }
-      const newFiles = await Promise.all(documents.map(prepareFile));
       draftId.current = "";
-      setImages((previous) => [...previous, ...next]);
-      setFiles((previous) => [...previous, ...newFiles]);
+      setImages((previous) => [...previous, ...next.images]);
+      setFiles((previous) => [...previous, ...next.files]);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -356,16 +383,17 @@ export function ChatView({
       refresh.current();
     }
   }
-  async function send() {
-    if (slash.submit()) return;
+  async function send(firstTurn = false) {
+    if (!firstTurn && slash.submit()) return;
     if (!canSend || lock.current || imageLock.current) return;
     if (new TextEncoder().encode(text).byteLength > 16 * 1024) {
       setError("消息过长，请缩短后再发送");
       return;
     }
     draftId.current ||= randomId();
+    const requestId = draftId.current;
     const accepted = await mutate(canSteer ? "steer" : "turn", {
-      requestId: draftId.current,
+      requestId,
       text,
       images: images.map((i) => i.url),
       ...(files.length
@@ -373,7 +401,11 @@ export function ChatView({
         : {}),
       ...(canSteer ? { expectedTurnId: chat.activeTurnId } : {}),
     });
-    if (accepted) {
+    if (accepted && keepingFirstDraft.current) {
+      keepingFirstDraft.current = false;
+      onDraftSent?.(requestId);
+    }
+    if (accepted && draftId.current === requestId) {
       draftId.current = "";
       follow.current = true;
       setImages([]);
@@ -381,6 +413,64 @@ export function ChatView({
       setText("");
     }
   }
+
+  // Preserve edits while the device is opening the chat or a send is retried.
+  // An edit replaces the original request, so returning to the page cannot
+  // auto-send content the user has changed.
+  useLayoutEffect(() => {
+    if (!keepingFirstDraft.current || draftId.current) return;
+    pendingFirstTurn.current = null;
+    draftId.current = randomId();
+    onDraftChange?.({
+      text,
+      images,
+      files,
+      requestId: draftId.current,
+      autoSend: false,
+    });
+  }, [text, images, files, onDraftChange]);
+
+  // A prior mount can finish sending while this chat is being reopened.
+  // Clear only the exact draft accepted by the server.
+  useEffect(() => {
+    const previous = previousFirstDraft.current;
+    previousFirstDraft.current = initialDraft?.requestId;
+    if (
+      previous &&
+      !initialDraft &&
+      keepingFirstDraft.current &&
+      previous === draftId.current
+    ) {
+      keepingFirstDraft.current = false;
+      pendingFirstTurn.current = null;
+      draftId.current = "";
+      setText("");
+      setImages([]);
+      setFiles([]);
+    }
+  }, [initialDraft]);
+
+  // The create request returns before the device finishes opening the chat.
+  // Claim the queued turn before issuing the POST, including in Strict Mode.
+  useEffect(() => {
+    const pendingId = pendingFirstTurn.current;
+    if (!pendingId) return;
+    const failed =
+      loaded && (chat.status === "failed" || chat.status === "interrupted");
+    const ready =
+      chat.status === "idle" && canSend && !lock.current && !imageLock.current;
+    if (failed || ready) {
+      pendingFirstTurn.current = null;
+      onDraftChange?.({
+        text,
+        images,
+        files,
+        requestId: pendingId,
+        autoSend: false,
+      });
+      if (ready) void send(true);
+    }
+  });
 
   return (
     <section className="chat-page" aria-label={t("AI 会话")}>
@@ -399,7 +489,7 @@ export function ChatView({
         </div>
         <span className="chat-status" role="status">
           <i className={`dot ${online ? "green" : ""}`} />
-          {t(online ? statusLabels[chat.status] : "离线")}
+          {online ? statusLabel : t("离线")}
         </span>
       </header>
       <div
@@ -412,7 +502,7 @@ export function ChatView({
         }}
       >
         {chat.nativeThreadId && chat.status === "creating" && (
-          <p role="status">{t("正在读取 Codex 历史消息")}</p>
+          <p role="status">{t("正在读取 {tool} 历史消息", { tool })}</p>
         )}
         {!events.length &&
           loaded &&
@@ -424,7 +514,7 @@ export function ChatView({
               >
                 <Layers3 size={36} strokeWidth={1.3} />
               </span>
-              <h2>{t("和 Codex 开始对话")}</h2>
+              <h2>{t("和 {tool} 开始对话", { tool })}</h2>
               <p>{t("描述任务，或添加文件。")}</p>
             </div>
           )}
@@ -452,7 +542,7 @@ export function ChatView({
                       >
                         <Layers3 size={16} strokeWidth={1.7} />
                       </span>{" "}
-                      Codex
+                      {tool}
                     </>
                   )}
                 </div>
@@ -500,7 +590,7 @@ export function ChatView({
               <Icon size={15} />
               <span>
                 {eventLabels[e.kind] && (
-                  <strong>{t(eventLabels[e.kind]!)}</strong>
+                  <strong>{t(eventLabels[e.kind]!, { tool })}</strong>
                 )}
                 {e.text}
               </span>
@@ -510,6 +600,7 @@ export function ChatView({
       </div>
       {chat.question && (
         <ChatQuestions
+          tool={tool}
           key={chat.question.requestId}
           questions={chat.question.questions}
           disabled={!online || busy || !!syncError}
@@ -554,7 +645,7 @@ export function ChatView({
         </div>
       )}
       <form
-        className={`chat-composer${draggingFiles ? " chat-file-target" : ""}`}
+        className={`chat-composer compact-chat-composer${draggingFiles ? " chat-file-target" : ""}`}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes("Files")) {
             e.preventDefault();
@@ -590,49 +681,23 @@ export function ChatView({
             emptyMessage={slash.emptyMessage}
           />
         )}
-        {!!files.length && (
-          <div className="chat-draft-files">
-            {files.map((file, i) => (
-              <div key={i}>
-                <FileText size={15} />
-                <span>{file.name}</span>
-                <button
-                  type="button"
-                  disabled={!canEdit}
-                  aria-label={t("移除文件 {name}", { name: file.name })}
-                  onClick={() => {
-                    draftId.current = "";
-                    setFiles((prev) => prev.filter((_, idx) => idx !== i));
-                  }}
-                >
-                  <X size={15} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-        {!!images.length && (
-          <div className="chat-attachments">
-            {images.map((image, i) => (
-              <div key={i}>
-                <img alt={image.name} src={image.url} />
-                <button
-                  type="button"
-                  aria-label={t("移除图片 {name}", { name: image.name })}
-                  disabled={!canEdit}
-                  onClick={() => {
-                    draftId.current = "";
-                    setImages((prev) => prev.filter((_, idx) => idx !== i));
-                  }}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
+        <ChatDraftAttachments
+          files={files}
+          images={images}
+          disabled={!canEdit}
+          onRemoveFile={(i) => {
+            draftId.current = "";
+            setFiles((previous) => previous.filter((_, index) => i !== index));
+          }}
+          onRemoveImage={(i) => {
+            draftId.current = "";
+            setImages((previous) => previous.filter((_, index) => i !== index));
+          }}
+        />
         <textarea
           aria-label={t("消息")}
+          enterKeyHint="send"
+          title={t("Enter 发送，Shift+Enter 换行")}
           aria-haspopup="listbox"
           aria-autocomplete="list"
           aria-controls={slash.open ? slash.id : undefined}
@@ -644,7 +709,8 @@ export function ChatView({
           placeholder={t(
             canSteer
               ? "补充当前任务，或输入 / 查看命令"
-              : "给 Codex 发消息，或输入 / 查看命令",
+              : "给 {tool} 发消息，或输入 / 查看命令",
+            { tool },
           )}
           rows={2}
           maxLength={16 * 1024}
@@ -664,205 +730,122 @@ export function ChatView({
           }}
           onKeyDown={(e) => {
             if (slash.keyDown(e)) return;
-            if (
-              e.key === "Enter" &&
-              (e.metaKey || e.ctrlKey) &&
-              !e.nativeEvent.isComposing
-            ) {
+            if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
               e.preventDefault();
-              void send();
+              if (!e.repeat) void send();
             }
           }}
         />
-        <div className="chat-compose-tools">
-          <input
-            hidden
-            ref={fileInput}
-            aria-label={t("选择文件")}
-            type="file"
-            multiple
-            onChange={(e) => {
-              const files = Array.from(e.target.files ?? []);
-              e.target.value = "";
-              void attach(files);
-            }}
-          />
-          <button
-            type="button"
-            className="chat-add-image"
-            onClick={() => fileInput.current?.click()}
-            aria-label={t(preparing ? "正在处理文件" : "添加文件")}
-            title={t("添加文件")}
-            disabled={
-              !canEdit || images.length + files.length >= attachmentLimit
-            }
-          >
-            {preparing ? <Loader size={19} /> : <Paperclip size={19} />}
-            <span>{t(preparing ? "正在处理文件" : "添加文件")}</span>
-          </button>
-          <button
-            type="button"
-            className="chat-settings-trigger"
-            aria-label={t("会话设置")}
-            title={t("会话设置")}
-            onClick={() => openSettings()}
-          >
-            <Settings2 size={16} aria-hidden="true" />
-            <span className="chat-settings-copy">
-              <span className="chat-model-name">
-                {(chat.model ?? t("默认模型")).toUpperCase()}
-              </span>
-              <span className="chat-policy-label" title={modelDetails}>
-                {modelDetails}
-              </span>
-            </span>
-            <ChevronDown size={12} aria-hidden="true" />
-          </button>
-          <div className="chat-send-actions">
-            {active && (
-              <button
-                type="button"
-                disabled={!online || busy || !!syncError}
-                aria-label={t("停止生成")}
-                title={t("停止生成")}
-                onClick={() => void mutate("interrupt", {})}
-              >
-                <Square size={17} />
-              </button>
-            )}
-            {(!active || canSteer || slash.pending) && (
-              <button
-                type="submit"
-                className="primary"
-                disabled={
-                  slash.pending ? !canEdit || !slash.entries.length : !canSend
-                }
-                aria-label={t(
-                  slash.pending
-                    ? "执行命令"
-                    : canSteer
-                      ? "追加到当前任务"
-                      : "发送消息",
-                )}
-                title={t(
-                  slash.pending
-                    ? "执行命令"
-                    : canSteer
-                      ? "追加到当前任务"
-                      : "发送消息",
-                )}
-              >
-                <ArrowUp size={20} />
-              </button>
-            )}
-          </div>
-        </div>
+        <input
+          hidden
+          ref={fileInput}
+          aria-label={t("选择文件")}
+          type="file"
+          multiple
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = "";
+            void attach(files);
+          }}
+        />
+        <ChatComposerToolbar
+          provider={provider}
+          settings={settings}
+          catalog={catalogState.catalog?.models}
+          defaults={catalogState.catalog?.defaults}
+          attachment={{
+            onClick: () => fileInput.current?.click(),
+            disabled:
+              !canEdit || images.length + files.length >= attachmentLimit,
+            preparing,
+          }}
+          onPermissions={
+            hasSettings ? () => openSettings("permissions") : undefined
+          }
+          onModel={appServer ? () => openSettings("model") : undefined}
+          actions={
+            <>
+              {active && (
+                <button
+                  type="button"
+                  disabled={!online || busy || !!syncError}
+                  aria-label={t("停止生成")}
+                  title={t("停止生成")}
+                  onClick={() => void mutate("interrupt", {})}
+                >
+                  <Square size={17} />
+                </button>
+              )}
+              {(!active || canSteer || slash.pending) && (
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={
+                    slash.pending ? !canEdit || !slash.entries.length : !canSend
+                  }
+                  aria-label={t(
+                    slash.pending
+                      ? "执行命令"
+                      : canSteer
+                        ? "追加到当前任务"
+                        : "发送消息",
+                  )}
+                  title={t(
+                    slash.pending
+                      ? "执行命令"
+                      : canSteer
+                        ? "追加到当前任务"
+                        : "发送消息",
+                  )}
+                >
+                  <ArrowUp size={20} />
+                </button>
+              )}
+            </>
+          }
+        />
       </form>
       {showStatus && (
         <ChatStatusDialog
           chat={chat}
           online={online}
-          statusLabel={statusLabels[chat.status]}
+          statusLabel={statusLabel}
           onClose={() => setShowStatus(false)}
         />
       )}
-      {options && (
-        <ModalDialog
-          className="modal chat-settings-modal"
-          labelledBy="settings-title"
+      {hasSettings && settingsTarget && (
+        <ChatComposerSettingsDialog
+          target={settingsTarget}
+          permissionControls={chat.permissionControls === true}
+          provider={provider}
+          machineId={chat.machineId}
+          cwd={chat.cwd}
+          catalogState={catalogState}
+          value={settings}
           busy={busy}
+          disabled={
+            busy ||
+            !online ||
+            !chat.advanced ||
+            active ||
+            chat.status === "creating"
+          }
+          disabledReason={
+            !online
+              ? "设备离线"
+              : !chat.advanced
+                ? "更新设备 Agent 后可更改会话设置"
+                : active
+                  ? "本轮任务结束后可更改会话设置"
+                  : undefined
+          }
+          error={error}
+          onChange={saveSettings}
           onClose={() => {
-            setOptions(null);
+            setSettingsTarget(null);
             setError("");
           }}
-        >
-          <header className="modal-heading">
-            <h2 id="settings-title">{t("会话设置")}</h2>
-            <button
-              aria-label={t("关闭弹窗")}
-              disabled={busy}
-              onClick={() => {
-                setOptions(null);
-                setError("");
-              }}
-            >
-              <X size={18} />
-            </button>
-          </header>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (lock.current) return;
-              lock.current = true;
-              setBusy(true);
-              setError("");
-              try {
-                const updated = await api<ChatSummary>(path, "PATCH", {
-                  model: options.model,
-                  permissionMode: options.permissionMode,
-                  ...(options.reasoningEffort !== (chat.reasoningEffort ?? null)
-                    ? { reasoningEffort: options.reasoningEffort }
-                    : {}),
-                  ...(options.serviceTier !== (chat.serviceTier ?? null)
-                    ? { serviceTier: options.serviceTier }
-                    : {}),
-                });
-                setChat(updated);
-                onUpdate(updated);
-                setOptions(null);
-                refresh.current();
-              } catch (err) {
-                setError((err as Error).message);
-              } finally {
-                lock.current = false;
-                setBusy(false);
-              }
-            }}
-          >
-            <ChatSettingsFields
-              machineId={chat.machineId}
-              cwd={chat.cwd}
-              value={options}
-              initialTarget={settingsTarget}
-              onChange={setOptions}
-              disabled={
-                busy ||
-                !online ||
-                !chat.advanced ||
-                active ||
-                chat.status === "creating"
-              }
-            />
-            {(!online || !chat.advanced || active) && (
-              <small>
-                {t(
-                  !online
-                    ? "设备离线"
-                    : !chat.advanced
-                      ? "更新设备 Agent 后可更改会话设置"
-                      : "本轮任务结束后可更改会话设置",
-                )}
-              </small>
-            )}
-            {error && (
-              <div className="error" role="alert">
-                {t(error)}
-              </div>
-            )}
-            <button
-              className="primary full"
-              disabled={
-                busy ||
-                !online ||
-                !chat.advanced ||
-                active ||
-                chat.status === "creating"
-              }
-            >
-              {t("保存设置")}
-            </button>
-          </form>
-        </ModalDialog>
+        />
       )}
     </section>
   );
