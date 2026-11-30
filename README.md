@@ -8,15 +8,23 @@ ErGent 是一个浏览器里的个人开发工作台，用于集中访问多台�
 
 支持多设备、终端卡片、断线重连、单写入者接管，以及终端重命名、配色、明暗主题和中英文界面。
 
-源码版工作区按 **会话** 和 **终端** 分栏。手机和电脑都可以按设备新建 Codex 会话，选择模型、推理强度、速度和执行权限，发送文字、图片、PDF 等附件，在任务执行中追加要求，并直接回答问题或处理审批。使用这些会话功能需要更新网页、Server 和 Agent，并在设备上安装并登录支持 `app-server` 的 Codex CLI。[会话使用说明](docs/behavior.md#codex-图文会话)
+工作区按 **会话** 和 **终端** 分栏。手机和电脑都可以按设备新建 Codex 会话，选择模型、推理强度、速度和执行权限，发送文字、图片、PDF 等附件，在任务执行中追加要求，并直接回答问题或处理审批。使用这些会话功能需要更新网页、Server 和 Agent，并在设备上安装并登录支持 `app-server` 的 Codex CLI。[会话使用说明](docs/behavior.md#codex-图文会话)
 
 服务端程序为 `ergent-server`，客户端程序为 `ergent-client`；Windows 下分别为 `ergent-server.exe` 和 `ergent-client.exe`。
 
 A personal development workspace in your browser, with native Agents exposing real shell terminals across your devices.
 
-**当前版本：v1.7.0** · [下载发布包](https://github.com/erquren/ErGent/releases/tag/v1.7.0) · [v1.7.0 源码](https://github.com/erquren/ErGent/tree/v1.7.0) · [Docker Hub](https://hub.docker.com/r/erquren/ergent)
+**当前版本：v2.0.0** · [下载发布包](https://github.com/erquren/ErGent/releases/tag/v2.0.0) · [v2.0.0 源码](https://github.com/erquren/ErGent/tree/v2.0.0) · [Docker Hub](https://hub.docker.com/r/erquren/ergent)
 
 原生包支持 Windows、Linux、macOS 的 x86_64 / ARM64；Docker 镜像支持 Linux amd64 / arm64，具体标签以实际发布结果为准。
+
+## v2.0.0 更新内容
+
+- 在网页上按设备创建 Codex 会话，选择模型、推理强度和执行权限，发送附件、追加要求、处理审批。
+- 在「会话」中打开「本机 Codex 项目」，浏览设备上的项目和已有对话，读取历史并继续同一会话。
+- 支持可选的 Pocket ID 单点登录，可将登录身份关联到已有设备所有者。配置步骤见 [Docker 部署指南](docs/docker.md)。
+
+从 v1.7.0 升级时，Server 会迁移数据库以保存会话、设置和同步记录。升级前请备份数据库和 Agent 配置，并保存正在运行的终端任务。详见[升级指南](docs/upgrade.md)。
 
 ## v1.7.0 Changelog：设备排序、稳定布局与终端可读性
 
