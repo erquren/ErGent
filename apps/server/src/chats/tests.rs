@@ -112,6 +112,74 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
+async fn cli_lookup_uses_the_owned_chats_provider_directory_and_thread() {
+    use ergent_protocol::{CliData, CliQuery};
+    let mut f = Fixture::new(ChatSupport::Cli).await;
+    let created = read_json(f.post(
+        "/machines/device/chats",
+        &json!({"provider":"antigravity","title":"CLI","cwd":"/project"}),
+    ))
+    .await;
+    let id = created["data"]["id"].as_str().unwrap();
+    assert_eq!(created["data"]["cliCommands"], true);
+    f.commands.recv().await.unwrap();
+    f.record(
+        id,
+        ChatEvent::Ready {
+            thread_id: "native-id".into(),
+        },
+    )
+    .await;
+    let path = format!("/chats/{id}/cli/commands");
+    assert_eq!(
+        f.get(&path, "bob").send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let result = tokio::spawn(read_json(f.get(&path, "alice")));
+    let Some(AgentCommand::Chat {
+        chat_id,
+        command:
+            ChatCommand::ReadCli {
+                provider,
+                cwd,
+                thread_id,
+                query: CliQuery::Commands,
+            },
+    }) = f.commands.recv().await
+    else {
+        panic!("expected CLI lookup")
+    };
+    assert_eq!(
+        (provider, cwd.as_str(), thread_id.as_str()),
+        (ChatProvider::Antigravity, "/project", "native-id")
+    );
+    lookup_response(
+        &f.app,
+        "device",
+        "link",
+        &chat_id,
+        ChatEvent::CliData {
+            data: CliData::Commands(vec![]),
+        },
+    )
+    .await;
+    assert_eq!(result.await.unwrap()["data"]["commands"], json!([]));
+    f.app
+        .hub
+        .lock()
+        .await
+        .agents
+        .get_mut("device")
+        .unwrap()
+        .chat_support = ChatSupport::Permissions;
+    assert_eq!(
+        f.get(&path, "alice").send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert!(f.commands.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn permission_discovery_is_scoped_to_the_owner_provider_and_directory() {
     let mut f = Fixture::new(ChatSupport::Permissions).await;
     let path = "/machines/device/chat-permissions?provider=antigravity&cwd=/work";

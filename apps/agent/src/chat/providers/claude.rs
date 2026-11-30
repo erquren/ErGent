@@ -52,13 +52,26 @@ async fn initialized_cli(cwd: &str, extra: &[&str]) -> Result<(Child, ClaudeRpc)
     let mut args = STDIO_ARGS.to_vec();
     args.extend_from_slice(extra);
     let (child, mut rpc) = launch_stdio(cwd, "claude", &args)?;
-    let response = control(&mut rpc, control_request("initialize")).await?;
+    initialize(&mut rpc).await?;
+    Ok((child, rpc))
+}
+
+async fn initialize(rpc: &mut ClaudeRpc) -> Result<Value> {
+    let response = control(rpc, control_request("initialize")).await?;
     ensure!(
         response["subtype"] == "success",
         "Claude Code 初始化失败：{}",
         response["error"]
     );
-    Ok((child, rpc))
+    Ok(response)
+}
+
+pub(super) async fn commands(cwd: &str) -> Result<Vec<ergent_protocol::CliCommand>> {
+    let mut args = STDIO_ARGS.to_vec();
+    args.push("--no-session-persistence");
+    let (_child, mut rpc) = launch_stdio(cwd, "claude", &args)?;
+    let init = initialize(&mut rpc).await?;
+    super::super::cli::commands(&init["response"]["commands"])
 }
 
 async fn set_mode(rpc: &mut ClaudeRpc, mode: &str) -> Result<Value> {
@@ -211,6 +224,17 @@ pub(super) async fn start(
             content.push(part);
         }
     }
+    // Claude dispatches slash commands from a string prompt. Keep multipart
+    // messages intact when the user includes attachments.
+    let content = if content.len() == 1
+        && content[0]["text"]
+            .as_str()
+            .is_some_and(|s| s.starts_with('/'))
+    {
+        content[0]["text"].take()
+    } else {
+        Value::Array(content)
+    };
     rpc.write(json!({"type":"user","session_id":id,"parent_tool_use_id":null,"message":{"role":"user","content":content}})).await?;
     let mut stream = Stream::new(id, thread.is_empty());
     stream.expected_mode = mode.map(str::to_owned);

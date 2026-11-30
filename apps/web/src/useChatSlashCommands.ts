@@ -1,29 +1,17 @@
 import { useId, useState, type KeyboardEvent } from "react";
 import { t } from "./i18n";
+import { useCliData, type CliCommand } from "./chat-cli";
+import { providerNames, usesAppServer, type ChatSummary } from "./chats";
 
-const descriptions = {
-  "/model": "选择模型和思考强度",
-  "/fast": "选择 Fast 或标准速度",
-  "/permissions": "设置任务执行权限",
-  "/status": "查看当前会话状态",
-  "/new": "在当前目录新建会话",
-  "/resume": "打开此设备的历史会话",
-} as const;
-
-export type ChatSlashCommand = keyof typeof descriptions;
-
-function isCommand(name: string): name is ChatSlashCommand {
-  return Object.hasOwn(descriptions, name);
-}
+export type SlashEntry = CliCommand & { label?: string; run?: () => void };
 
 export function useChatSlashCommands(
   text: string,
   setDraft: (next: string) => void,
-  run: (name: ChatSlashCommand) => void,
-  canCreate: boolean,
-  canResume: boolean,
-  canConfigure: boolean,
-  canConfigurePermissions: boolean,
+  chat: ChatSummary,
+  online: boolean,
+  controls: SlashEntry[],
+  sendNative: (message: string) => void,
 ) {
   const id = useId();
   const [index, setIndex] = useState(0);
@@ -32,27 +20,48 @@ export function useChatSlashCommands(
   const [dismissed, setDismissed] = useState(false);
   // A command starts at the beginning of a single-line draft. Leave paths,
   // prose and pasted multiline input to the normal message composer.
-  const match = /^\/([\p{L}\p{N}-]*)(?:[ \t]+([^\r\n]*))?$/u.exec(text);
+  const provider = chat.provider ?? "codex";
+  const native = !usesAppServer(provider);
+  const match = native
+    ? /^\/([^\s/]*)(?:[ \t]+([^\r\n]*))?$/u.exec(text)
+    : /^\/([\p{L}\p{N}-]*)(?:[ \t]+([^\r\n]*))?$/u.exec(text);
   const token = match?.[1].toLowerCase() ?? "";
   const name = "/" + token;
   const hasArgs = !!match?.[2]?.trim();
-  const available = (command: ChatSlashCommand) =>
-    (command !== "/new" || canCreate) &&
-    (command !== "/resume" || canResume) &&
-    (command !== "/permissions" || canConfigurePermissions) &&
-    (canConfigure || !["/model", "/fast"].includes(command));
-  const pending = !dismissed && !!match && (!hasArgs || isCommand(name));
+  const browsing = !dismissed && !!match;
+  const available = chat.canSend;
+  const remote = useCliData<{ commands: CliCommand[] }>(
+    native &&
+      available &&
+      online &&
+      chat.cliCommands &&
+      browsing &&
+      match[2] === undefined
+      ? `/chats/${chat.id}/cli/commands`
+      : undefined,
+    JSON.stringify([provider, chat.cliThreadId, chat.providerMode]),
+  );
+  const catalog: SlashEntry[] = native
+    ? (remote?.data?.commands ?? [])
+    : controls;
+  const exact = catalog.find((entry) => entry.name.toLowerCase() === name);
+  // A space completes a native command. Keep its arguments in the normal
+  // composer and send the complete text through the provider's prompt protocol.
+  const pending =
+    browsing && (native ? match[2] === undefined : !hasArgs || !!exact);
   const entries =
     !pending || hasArgs
       ? []
-      : Object.entries(descriptions)
-          .filter(([key]) => available(key as ChatSlashCommand))
-          .map(([name, description]) => ({ name, description: t(description) }))
-          .filter(
-            (entry) =>
-              entry.name.startsWith(name) ||
-              entry.description.toLowerCase().includes(token),
-          );
+      : catalog.filter(
+          (entry) =>
+            entry.name.toLowerCase().startsWith(name) ||
+            entry.label?.toLowerCase().includes(token) ||
+            entry.description.toLowerCase().includes(token),
+        );
+  if (exact && entries.includes(exact)) {
+    entries.splice(entries.indexOf(exact), 1);
+    entries.unshift(exact);
+  }
   const activeIndex = Math.max(0, Math.min(index, entries.length - 1));
   const open = pending && focused && !composing;
   function change(next: string) {
@@ -61,9 +70,15 @@ export function useChatSlashCommands(
     setDraft(next);
   }
   function choose(command: string) {
-    if (!isCommand(command) || !available(command)) return;
+    const entry = entries.find((candidate) => candidate.name === command);
+    if (!entry) return;
+    if (native) {
+      if (entry.argumentHint) change(command + " ");
+      else sendNative(command);
+      return;
+    }
     change("");
-    run(command);
+    entry.run?.();
   }
   function submit() {
     if (!pending) return false;
@@ -98,13 +113,27 @@ export function useChatSlashCommands(
         change(entries[activeIndex].name);
         break;
       case "Enter":
-        submit();
+        if (!event.repeat) submit();
         break;
       default:
         return false;
     }
     event.preventDefault();
     return true;
+  }
+  function emptyMessage() {
+    if (!native) {
+      return hasArgs
+        ? t("请单独输入 {command}，再在面板中选择。", { command: name })
+        : undefined;
+    }
+    if (!online) return t("设备离线");
+    if (!chat.cliCommands) return t("更新设备 Agent 后可读取 CLI 命令");
+    if (!available) return t("会话就绪后可读取命令");
+    if (remote?.error) return t(remote.error);
+    const tool = providerNames[provider];
+    if (!remote?.data) return t("正在读取 {tool} 命令…", { tool });
+    if (!catalog.length) return t("{tool} 未提供斜杠命令", { tool });
   }
   return {
     id,
@@ -119,8 +148,6 @@ export function useChatSlashCommands(
     setFocused,
     setComposing,
     dismiss: () => setDismissed(true),
-    emptyMessage: hasArgs
-      ? t("请单独输入 {command}，再在面板中选择。", { command: name })
-      : undefined,
+    emptyMessage: entries.length ? undefined : emptyMessage(),
   };
 }

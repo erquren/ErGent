@@ -38,6 +38,7 @@ pub fn router() -> Router<App> {
             post(library::open),
         )
         .route("/chats/{id}", get(history).patch(update))
+        .route("/chats/{id}/cli/{query}", get(cli_data))
         .route("/chats/{id}/images/{image}", get(image))
         .route("/chats/{id}/files/{file}", get(file))
         .route(
@@ -74,6 +75,10 @@ fn summary(row: &SqliteRow, support: ChatSupport) -> Value {
     json!({
         "provider":provider,"providerMode":row.get::<Option<&str>,_>("provider_mode"),
         "permissionControls":support >= ChatSupport::Permissions,
+        "cliCommands":support >= ChatSupport::Cli,
+        "cliThreadId":row.get::<Option<&str>,_>("thread_id").filter(|s| !s.is_empty()),
+        "contextTokens":row.get::<Option<i64>,_>("context_tokens"),
+        "contextWindow":row.get::<Option<i64>,_>("context_window"),
         "id":row.get::<&str,_>("id"), "machineId":row.get::<&str,_>("machine_id"),
         "nativeThreadId":row.get::<Option<&str>,_>("native_checkpoint").and(row.get::<Option<&str>,_>("thread_id")),
         "cwd":row.get::<&str,_>("cwd"), "title":row.get::<&str,_>("title"), "status":status,
@@ -601,6 +606,7 @@ async fn submit(app: App, id: String, request: Request, steer: bool) -> Reply {
         ChatCommand::Turn {
             provider,
             native,
+            report_usage: provider.uses_app_server() && support >= ChatSupport::Cli,
             cwd: chat.get("cwd"),
             thread_id,
             text: input.text,
@@ -717,9 +723,10 @@ pub async fn record(
     };
     let status = row.get::<&str, _>("status");
     let (kind, text, next) = match event {
-        ChatEvent::Models { .. } | ChatEvent::Permissions { .. } | ChatEvent::CodexPage { .. } => {
-            return Ok(())
-        }
+        ChatEvent::CliData { .. }
+        | ChatEvent::Models { .. }
+        | ChatEvent::Permissions { .. }
+        | ChatEvent::CodexPage { .. } => return Ok(()),
         ChatEvent::CodexMessage {
             turn,
             item,
@@ -772,6 +779,19 @@ pub async fn record(
         }
         ChatEvent::Failed { message } => ("failed", message, "failed"),
         _ if status == "creating" => return Err(invalid("无效会话状态")),
+        ChatEvent::ContextUsage { tokens, window } => {
+            if tokens < 0 || window.is_some_and(|n| n <= 0) {
+                return Err(invalid("无效上下文用量"));
+            }
+            sqlx::query("UPDATE chats SET context_tokens=?,context_window=? WHERE id=?")
+                .bind(tokens)
+                .bind(window)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            return Ok(());
+        }
         ChatEvent::TurnStarted { turn_id } => {
             if turn_id.is_empty() || turn_id.len() > 256 {
                 return Err(invalid("无效轮次 ID"));

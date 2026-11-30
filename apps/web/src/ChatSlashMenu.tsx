@@ -1,9 +1,35 @@
 import { useLayoutEffect, useRef } from "react";
-import { X } from "lucide-react";
+import {
+  Activity,
+  BookOpen,
+  Box,
+  FolderPlus,
+  Gauge,
+  History,
+  Plug,
+  ShieldCheck,
+  Terminal,
+  X,
+  Zap,
+} from "lucide-react";
 import { t } from "./i18n";
+import type { SlashEntry } from "./useChatSlashCommands";
+
+const icons = {
+  "/mcp": Plug,
+  "/usage": Gauge,
+  "/skills": BookOpen,
+  "/model": Box,
+  "/fast": Zap,
+  "/permissions": ShieldCheck,
+  "/status": Activity,
+  "/new": FolderPlus,
+  "/resume": History,
+};
 
 export function ChatSlashMenu({
   id,
+  tool,
   entries,
   activeIndex,
   onChoose,
@@ -11,7 +37,8 @@ export function ChatSlashMenu({
   emptyMessage,
 }: {
   id: string;
-  entries: readonly { name: string; description: string }[];
+  tool: string;
+  entries: readonly SlashEntry[];
   activeIndex: number;
   onChoose: (name: string) => void;
   onDismiss: () => void;
@@ -41,7 +68,7 @@ export function ChatSlashMenu({
   return (
     <div className="chat-slash-menu">
       <div className="chat-slash-heading">
-        <span aria-hidden="true">{t("斜杠命令")}</span>
+        <span aria-hidden="true">{tool}</span>
         <button
           type="button"
           aria-label={t("关闭命令菜单")}
@@ -58,23 +85,32 @@ export function ChatSlashMenu({
         aria-label={t("斜杠命令")}
         ref={list}
       >
-        {entries.map((entry, index) => (
-          <button
-            key={entry.name}
-            id={`${id}-${index}`}
-            type="button"
-            role="option"
-            className="chat-slash-option"
-            aria-selected={index === activeIndex}
-            ref={index === activeIndex ? activeOption : undefined}
-            tabIndex={-1}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onChoose(entry.name)}
-          >
-            <code>{entry.name}</code>
-            <span>{entry.description}</span>
-          </button>
-        ))}
+        {entries.map((entry, index) => {
+          const Icon = icons[entry.name as keyof typeof icons] ?? Terminal;
+          return (
+            <button
+              key={entry.name}
+              id={`${id}-${index}`}
+              type="button"
+              role="option"
+              className="chat-slash-option"
+              aria-selected={index === activeIndex}
+              ref={index === activeIndex ? activeOption : undefined}
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onChoose(entry.name)}
+            >
+              <Icon size={15} aria-hidden="true" />
+              <strong>{entry.label ?? entry.name}</strong>
+              <span>
+                {[entry.description, entry.argumentHint]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+              {entry.label && <code>{entry.name}</code>}
+            </button>
+          );
+        })}
       </div>
       {entries.length === 0 && (
         <p role="status" className="chat-slash-empty">

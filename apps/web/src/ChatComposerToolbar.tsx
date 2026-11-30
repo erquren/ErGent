@@ -2,6 +2,7 @@ import { useId, type ComponentProps, type ReactNode } from "react";
 import { Loader, Plus, X, Zap } from "lucide-react";
 import {
   ChatSettingsFields,
+  effectiveChatModel,
   type ChatSettingsTarget,
   type ModelCatalog,
 } from "./ChatSettings";
@@ -78,29 +79,17 @@ export function ChatComposerToolbar({
         .filter(Boolean)
         .join(" · ")
     : permission;
-  const effectiveModel = settings.model ?? defaults?.model;
-  const model = catalog?.find((m) =>
-    effectiveModel ? m.id === effectiveModel : m.isDefault,
+  const { name, model, configuredEffort, effort, tier } = effectiveChatModel(
+    settings,
+    catalog,
+    defaults,
   );
-  const modelName = appServer
-    ? model?.displayName || effectiveModel || model?.id || t("默认模型")
-    : providerNames[provider];
-  const sameDefaultModel =
-    !settings.model || settings.model === defaults?.model;
-  const effort =
-    settings.reasoningEffort ??
-    (sameDefaultModel ? defaults?.reasoningEffort : null);
-  const resolvedEffort = effort || model?.defaultReasoningEffort;
-  const effortName = resolvedEffort
-    ? t(reasoningLabel(resolvedEffort))
-    : t("默认强度");
+  const modelName = appServer ? name || t("默认模型") : providerNames[provider];
+  const effortName = effort ? t(reasoningLabel(effort)) : t("默认强度");
   const effortTitle =
-    !effort && model?.defaultReasoningEffort
+    !configuredEffort && model?.defaultReasoningEffort
       ? t("{effort}（模型默认）", { effort: effortName })
       : effortName;
-  const tier =
-    settings.serviceTier ??
-    (sameDefaultModel || model?.supportsFast ? defaults?.serviceTier : null);
   const fast = appServer && (tier === "fast" || tier === "priority");
   const modelText = (
     <>

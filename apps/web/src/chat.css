@@ -664,12 +664,12 @@
 }
 .chat-slash-option {
   display: grid;
-  grid-template-columns: minmax(7.5em, auto) minmax(0, 1fr);
+  grid-template-columns: auto fit-content(38%) minmax(0, 1fr) auto;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   width: 100%;
-  min-height: 42px;
-  padding: 7px 12px;
+  min-height: 32px;
+  padding: 4px 10px;
   border: 1px solid transparent;
   border-radius: 12px;
   background: transparent;
@@ -681,11 +681,16 @@
   background: var(--chat-recess);
 }
 .chat-slash-option code {
+  color: var(--secondary);
   font:
     600 13px/1.4 ui-monospace,
     SFMono-Regular,
     Consolas,
     monospace;
+}
+.chat-slash-option strong {
+  overflow-wrap: anywhere;
+  font-size: 13px;
 }
 .chat-slash-option span {
   font-size: 12px;

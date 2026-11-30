@@ -33,3 +33,16 @@
 .chat-status-dialog code {
   font-size: 0.95em;
 }
+.chat-status-dialog dt, .chat-cli-skill {
+  overflow-wrap: anywhere;
+}
+.chat-status-dialog small {
+  display: block;
+  color: var(--secondary);
+}
+.chat-cli-skill {
+  display: block;
+  width: 100%;
+  text-align: start;
+  padding: 8px;
+}

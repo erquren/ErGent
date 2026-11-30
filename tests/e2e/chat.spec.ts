@@ -157,6 +157,7 @@ async function mockChatWorkspace(
       if (route.request().method() === "GET")
         return send({
           providers: ["codex", "ercode", "antigravity", "claude"],
+          codexLibrary: chat.cliCommands === true,
           permissionControls: chat.permissionControls,
           items:
             chat.title &&
@@ -397,11 +398,7 @@ test("a new draft sends its first attachment and reuses the last choices for the
   ]);
   expect(api.creates).toHaveLength(1);
   await page.reload();
-  const input = page
-    .locator(".chat-composer")
-    .getByRole("textbox", { name: "消息", exact: true });
-  await input.fill("/new");
-  await input.press("Enter");
+  await page.getByRole("button", { name: "在 Mac mini 新建会话" }).click();
   await expect(draft).toBeVisible();
   await expect(model).toContainText("极高");
   await expect(model.getByRole("img", { name: "Fast" })).toBeVisible();
@@ -1094,15 +1091,76 @@ for (const hasTouch of [false, true]) {
   });
 }
 
-async function openChatForCommands(page: Page) {
+async function openChatForCommands(
+  page: Page,
+  provider: ChatSummary["provider"] = "codex",
+) {
   const workspace = await mockChatWorkspace(page, "移动端会话设置");
   Object.assign(workspace.chat, {
+    provider,
+    cliCommands: true,
+    cliThreadId: "native-thread-123",
+    contextTokens: 1200,
+    contextWindow: 64000,
     cwd: "/Users/dev/projects/ErGent/mobile",
     model: "gpt-5.4",
     reasoningEffort: "high",
     serviceTier: "fast",
     permissionMode: "onRequest",
   });
+  await page.route("**/chat-1/cli/usage", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          usage: [
+            {
+              limitName: "5h",
+              primary: {
+                usedPercent: 37,
+                windowDurationMins: 300,
+                resetsAt: null,
+              },
+              secondary: null,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.route("**/chat-1/cli/mcp", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          mcp: [
+            {
+              name: "workspace-docs",
+              runtimeStatus: "connected",
+              authStatus: null,
+              toolCount: 4,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.route("**/chat-1/cli/commands", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          commands: [
+            provider === "claude"
+              ? { name: "/model", description: "Claude model information" }
+              : { name: "/tools", description: "Show project tools" },
+            {
+              name: "/project:review",
+              description: "Review a change",
+              argumentHint: "<branch>",
+            },
+          ],
+        },
+      },
+    }),
+  );
   workspace.events.push(
     { id: 1, kind: "user", text: "这个会话用的是什么模型？" },
     { id: 2, kind: "assistant_delta", text: "当前会话使用 GPT-5.4。" },
@@ -1166,7 +1224,9 @@ test("slash commands filter, complete and run locally from the keyboard", async 
   await page.keyboard.press("Escape");
   await input.fill("/resume");
   await input.press("Enter");
-  await expect(page.getByRole("dialog", { name: "会话管理" })).toBeVisible();
+  await expect(
+    page.getByRole("dialog", { name: "本机 Codex 项目" }),
+  ).toBeVisible();
   await page.keyboard.press("Escape");
   await input.fill("/model gpt-5.4");
   await input.press("Control+Enter");
@@ -1196,7 +1256,7 @@ test.describe("touch composer", () => {
   test("slash suggestions fit the mobile viewport and open the corresponding control", async ({
     page,
   }) => {
-    const { input, menu, send, sent } = await openChatForCommands(page);
+    const { input, menu, send, sent, api } = await openChatForCommands(page);
     await input.fill("/");
     const settings = page.getByRole("dialog", { name: "模型与思考强度" });
     const fast = menu.getByRole("option", { name: /\/fast\b/ });
@@ -1221,19 +1281,20 @@ test.describe("touch composer", () => {
     const status = page.getByRole("dialog", { name: "会话状态" });
     await expect(status).toContainText(/gpt-5\.4/i);
     await expect(status).toContainText("Fast");
+    await expect(status).toContainText("native-thread-123");
+    await expect(status).toContainText("1,200 / 64,000 tokens");
+    await expect(status).toContainText("37%");
     await page.keyboard.press("Escape");
     await input.fill("/new");
     await menu.getByRole("option", { name: /\/new\b/ }).tap();
-    const create = page.getByRole("dialog", { name: "新建会话" });
-    await expect(create).toBeVisible();
-    await create.getByRole("button", { name: "会话位置" }).tap();
-    await expect(
-      create.getByRole("combobox", { name: "设备", exact: true }),
-    ).toHaveValue("mini");
-    await expect(create.getByLabel("设备上的工作目录")).toHaveValue(
-      "/Users/dev/projects/ErGent/mobile",
-    );
-    await page.keyboard.press("Escape");
+    await expect
+      .poll(() => api.creates[0])
+      .toMatchObject({
+        cwd: "/Users/dev/projects/ErGent/mobile",
+        title: "Codex 1",
+        model: "gpt-5.4",
+      });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(sent).toHaveLength(0);
     await input.fill("/custom");
     await page.getByRole("button", { name: "关闭命令菜单" }).tap();
@@ -1247,4 +1308,52 @@ test.describe("touch composer", () => {
       await expect(input).toHaveValue("");
     }
   });
+});
+
+for (const provider of ["claude", "antigravity"] as const) {
+  test(`${provider} uses its advertised commands and preserves native arguments`, async ({
+    page,
+  }) => {
+    const { input, menu, sent } = await openChatForCommands(page, provider);
+    await input.fill("/");
+    await expect(menu.getByRole("option")).toHaveCount(2);
+    await expect(
+      menu.getByRole("option", { name: /\/resume/ }),
+    ).toHaveCount(0);
+    await menu
+      .getByRole("option", {
+        name: "/project:review Review a change · <branch>",
+      })
+      .click();
+    await expect(input).toHaveValue("/project:review ");
+    expect(sent).toHaveLength(0);
+    await input.pressSequentially("release");
+    await input.press("Enter");
+    await expect
+      .poll(() => sent.map((s) => s.text))
+      .toEqual(["/project:review release"]);
+    const command = provider === "claude" ? "/model" : "/tools";
+    await input.fill(command.slice(0, 3));
+    await menu.getByRole("option", { name: new RegExp(command) }).click();
+    await expect.poll(() => sent.at(-1)?.text).toBe(command);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+}
+
+test("ErCode displays its MCP data and resumes from the ErCode library", async ({
+  page,
+}) => {
+  const { input, menu, sent } = await openChatForCommands(page, "ercode");
+  await input.fill("/mcp");
+  await menu.getByRole("option").click();
+  await expect(
+    page.getByRole("dialog", { name: "ErCode · MCP" }),
+  ).toContainText("workspace-docs");
+  await page.keyboard.press("Escape");
+  await input.fill("/resume");
+  await input.press("Enter");
+  await expect(
+    page.getByRole("dialog", { name: "本机 ErCode 项目" }),
+  ).toBeVisible();
+  expect(sent).toHaveLength(0);
 });

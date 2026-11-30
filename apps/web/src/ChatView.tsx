@@ -17,22 +17,24 @@ import { randomId } from "./browser";
 import { t } from "./i18n";
 import {
   providerNames,
+  reasoningLabel,
   usesAppServer,
   type ChatEvent,
   type ChatSummary,
   type ChatSettings,
 } from "./chats";
-import { useChatModelCatalog, type ChatSettingsTarget } from "./ChatSettings";
+import {
+  effectiveChatModel,
+  useChatModelCatalog,
+  type ChatSettingsTarget,
+} from "./ChatSettings";
 import {
   ChatComposerToolbar,
   ChatComposerSettingsDialog,
 } from "./ChatComposerToolbar";
 import { ChatSlashMenu } from "./ChatSlashMenu";
 import { ChatStatusDialog } from "./ChatStatusDialog";
-import {
-  useChatSlashCommands,
-  type ChatSlashCommand,
-} from "./useChatSlashCommands";
+import { useChatSlashCommands, type SlashEntry } from "./useChatSlashCommands";
 import { ChatQuestions } from "./ChatQuestions";
 import { AssistantText } from "./AssistantText";
 import { ChatDraftAttachments } from "./ChatDraftAttachments";
@@ -106,8 +108,13 @@ export default function ChatView({
   online: boolean;
   onUpdate: (chat: ChatSummary) => void;
   onSnapshot: (chat: ChatSummary) => void;
-  onNewChat?: (cwd: string) => void;
-  onResumeChat?: () => void;
+  onNewChat?: (
+    provider: "codex" | "ercode",
+    cwd: string,
+    settings: ChatSettings,
+    createKey: string,
+  ) => void;
+  onResumeChat?: (provider: "codex" | "ercode") => void;
   initialDraft?: InitialChatDraft;
   onDraftChange?: (draft: InitialChatDraft) => void;
   onDraftSent?: (requestId: string) => void;
@@ -125,12 +132,15 @@ export default function ChatView({
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [settingsTarget, setSettingsTarget] =
     useState<ChatSettingsTarget | null>(null);
-  const [showStatus, setShowStatus] = useState(false);
+  const [info, setInfo] = useState<
+    "status" | "mcp" | "usage" | "skills" | null
+  >(null);
   const [busy, setBusy] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const lock = useRef(false);
   const imageLock = useRef(false);
   const draftId = useRef(initialDraft?.requestId ?? "");
+  const [newChatKey] = useState(randomId);
   const keepingFirstDraft = useRef(!!initialDraft);
   const previousFirstDraft = useRef(initialDraft?.requestId);
   const pendingFirstTurn = useRef(
@@ -266,21 +276,80 @@ export default function ChatView({
       setBusy(false);
     }
   }
-  function runCommand(command: ChatSlashCommand) {
-    switch (command) {
-      case "/model":
-        return openSettings("model");
-      case "/permissions":
-        return openSettings("permissions");
-      case "/fast":
-        return openSettings("speed");
-      case "/status":
-        return setShowStatus(true);
-      case "/new":
-        return onNewChat?.(chat.cwd);
-      case "/resume":
-        return onResumeChat?.();
+  const {
+    name: modelName,
+    model,
+    effort,
+    tier,
+  } = effectiveChatModel(
+    settings,
+    catalogState.catalog?.models,
+    catalogState.catalog?.defaults,
+  );
+  const modelDescription = [modelName, effort && t(reasoningLabel(effort))]
+    .filter(Boolean)
+    .join(" · ");
+  const controls: SlashEntry[] = [];
+  function addCommand(
+    name: string,
+    label: string,
+    description: string,
+    run: () => void,
+  ) {
+    controls.push({ name, label: t(label), description, run });
+  }
+  if (appServer) {
+    if (chat.cliCommands && online) {
+      addCommand("/mcp", "MCP", t("显示 MCP 服务器状态"), () => setInfo("mcp"));
+      addCommand("/usage", "用量", t("查看账号用量和速率限制"), () =>
+        setInfo("usage"),
+      );
+      addCommand("/skills", "技能", t("浏览当前目录可用的技能"), () =>
+        setInfo("skills"),
+      );
     }
+    if (chat.advanced && online) {
+      addCommand(
+        "/model",
+        "模型",
+        modelDescription || t("选择模型和思考强度"),
+        () => openSettings("model"),
+      );
+      if (catalogState.catalog?.inferenceControls && model?.supportsFast)
+        addCommand(
+          "/fast",
+          "快速",
+          t(
+            tier === "fast" || tier === "priority"
+              ? "当前使用 Fast"
+              : "当前使用标准速度",
+          ),
+          () => openSettings("speed"),
+        );
+      addCommand(
+        "/permissions",
+        "执行权限",
+        t("选择 {tool} 可以执行的操作", { tool }),
+        () => openSettings("permissions"),
+      );
+    }
+    addCommand("/status", "状态", t("查看会话 ID、模型和用量"), () =>
+      setInfo("status"),
+    );
+    if (onNewChat)
+      addCommand(
+        "/new",
+        "新建会话",
+        t("在当前目录新建 {tool} 会话", { tool }),
+        () => onNewChat(provider, chat.cwd, settings, newChatKey),
+      );
+    if (onResumeChat)
+      addCommand(
+        "/resume",
+        "恢复会话",
+        t("继续已保存的 {tool} 会话", { tool }),
+        () => onResumeChat(provider),
+      );
   }
   const slash = useChatSlashCommands(
     text,
@@ -288,11 +357,10 @@ export default function ChatView({
       draftId.current = "";
       setText(next);
     },
-    runCommand,
-    !!onNewChat,
-    !!onResumeChat,
-    appServer,
-    hasSettings,
+    chat,
+    online,
+    controls,
+    (message) => void send(message),
   );
   async function attach(incoming: File[]) {
     if (!incoming.length || lock.current || imageLock.current) return;
@@ -340,18 +408,21 @@ export default function ChatView({
       refresh.current();
     }
   }
-  async function send(firstTurn = false) {
-    if (!firstTurn && slash.submit()) return;
+  async function send(message = text) {
     if (!canSend || lock.current || imageLock.current) return;
-    if (new TextEncoder().encode(text).byteLength > 16 * 1024) {
+    if (new TextEncoder().encode(message).byteLength > 16 * 1024) {
       setError("消息过长，请缩短后再发送");
       return;
+    }
+    if (message !== text) {
+      setText(message);
+      draftId.current = "";
     }
     draftId.current ||= randomId();
     const requestId = draftId.current;
     const accepted = await mutate(canSteer ? "steer" : "turn", {
       requestId,
-      text,
+      text: message,
       images: images.map((i) => i.url),
       ...(files.length
         ? { files: files.map(({ name, mime, data }) => ({ name, mime, data })) }
@@ -425,7 +496,7 @@ export default function ChatView({
         requestId: pendingId,
         autoSend: false,
       });
-      if (ready) void send(true);
+      if (ready) void send();
     }
   });
 
@@ -625,11 +696,12 @@ export default function ChatView({
         }}
         onSubmit={(e) => {
           e.preventDefault();
-          void send();
+          if (!slash.submit()) void send();
         }}
       >
         {slash.open && (
           <ChatSlashMenu
+            tool={tool}
             id={slash.id}
             entries={slash.entries}
             activeIndex={slash.activeIndex}
@@ -762,12 +834,19 @@ export default function ChatView({
           }
         />
       </form>
-      {showStatus && (
+      {info && (
         <ChatStatusDialog
+          info={info}
           chat={chat}
-          online={online}
-          statusLabel={statusLabel}
-          onClose={() => setShowStatus(false)}
+          canRead={online && chat.cliCommands === true}
+          model={modelName}
+          effort={effort}
+          tier={tier}
+          onSkill={(name) => {
+            slash.change("$" + name + " ");
+            setInfo(null);
+          }}
+          onClose={() => setInfo(null)}
         />
       )}
       {hasSettings && settingsTarget && (

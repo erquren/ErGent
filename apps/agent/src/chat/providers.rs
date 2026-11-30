@@ -5,6 +5,18 @@ mod claude;
 #[cfg(test)]
 mod tests;
 
+pub(super) async fn commands(
+    provider: ChatProvider,
+    cwd: &str,
+    thread: &str,
+) -> Result<Vec<ergent_protocol::CliCommand>> {
+    match provider {
+        ChatProvider::Claude => claude::commands(cwd).await,
+        ChatProvider::Antigravity => acp::commands(cwd, thread).await,
+        _ => bail!("此工具未提供命令目录"),
+    }
+}
+
 /// A single browser approval applies only to the exact tool call shown.
 struct Permission {
     wire_id: Value,

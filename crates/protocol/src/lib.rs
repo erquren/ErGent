@@ -507,8 +507,66 @@ pub struct CodexEntry {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CliQuery {
+    Commands,
+    Mcp,
+    Usage,
+    Skills,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliCommand {
+    pub name: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliMcpServer {
+    pub name: String,
+    pub runtime_status: Option<String>,
+    pub auth_status: Option<String>,
+    pub tool_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliLimitWindow {
+    pub used_percent: f64,
+    pub window_duration_mins: Option<i64>,
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliRateLimit {
+    pub limit_name: Option<String>,
+    pub primary: Option<CliLimitWindow>,
+    pub secondary: Option<CliLimitWindow>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CliData {
+    Commands(Vec<CliCommand>),
+    Skills(Vec<CliCommand>),
+    Mcp(Vec<CliMcpServer>),
+    Usage(Vec<CliRateLimit>),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum ChatCommand {
+    ReadCli {
+        provider: ChatProvider,
+        cwd: String,
+        thread_id: String,
+        query: CliQuery,
+    },
     ListPermissions {
         provider: ChatProvider,
         cwd: String,
@@ -532,6 +590,8 @@ pub enum ChatCommand {
         settings: Option<ChatSettings>,
     },
     Turn {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        report_usage: bool,
         #[serde(default, skip_serializing_if = "ChatProvider::is_codex")]
         provider: ChatProvider,
         cwd: String,
@@ -571,6 +631,13 @@ pub enum ChatCommand {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum ChatEvent {
+    ContextUsage {
+        tokens: i64,
+        window: Option<i64>,
+    },
+    CliData {
+        data: CliData,
+    },
     Permissions {
         current_mode: Option<String>,
         modes: Vec<ChatPermissionOption>,

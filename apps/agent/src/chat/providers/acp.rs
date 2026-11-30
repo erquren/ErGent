@@ -149,6 +149,82 @@ fn session_id(session: &Value) -> Result<&str> {
         .context("Antigravity 未返回有效的会话 ID")
 }
 
+fn advertised_commands(msg: &Value) -> Option<(&str, &Value)> {
+    let params = &msg["params"];
+    if msg["method"] != "session/update"
+        || params["update"]["sessionUpdate"] != "available_commands_update"
+    {
+        return None;
+    }
+    Some((
+        params["sessionId"].as_str()?,
+        &params["update"]["availableCommands"],
+    ))
+}
+
+pub(super) async fn commands(cwd: &str, thread: &str) -> Result<Vec<ergent_protocol::CliCommand>> {
+    let (_child, mut rpc) = launch_stdio(cwd, "agy", &["acp"])?;
+    read_commands(&mut rpc, cwd, thread).await
+}
+
+async fn read_commands<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    rpc: &mut Rpc<R, W>,
+    cwd: &str,
+    thread: &str,
+) -> Result<Vec<ergent_protocol::CliCommand>> {
+    let caps = initialize(rpc).await?;
+    let mut params = json!({"cwd":cwd, "mcpServers":[]});
+    let method = if thread.is_empty() {
+        "session/new"
+    } else {
+        params["sessionId"] = json!(thread);
+        if caps["sessionCapabilities"]["resume"].is_object() {
+            "session/resume"
+        } else {
+            "session/load"
+        }
+    };
+    // Agents may advertise before the setup response, or just after it.
+    let mut early = None;
+    let session = rpc
+        .setup_call_observing(2, method, params, |msg| {
+            if let Some((id, list)) = advertised_commands(msg) {
+                early = Some((id.to_owned(), list.clone()));
+            }
+        })
+        .await?;
+    let id = if thread.is_empty() {
+        session_id(&session)?
+    } else {
+        thread
+    };
+    let commands = if let Some((_, list)) = early.filter(|(source, _)| source == id) {
+        super::super::cli::commands(&list)?
+    } else {
+        // The advertisement is optional in ACP. A silent agent has no suggestions.
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let msg = rpc.read().await?;
+                if let Some((_, list)) =
+                    advertised_commands(&msg).filter(|(source, _)| *source == id)
+                {
+                    return super::super::cli::commands(list);
+                }
+                if msg.get("id").is_some() && msg.get("method").is_some() {
+                    rpc.unsupported(&msg["id"]).await?;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Ok(Vec::new()))?
+    };
+    if thread.is_empty() && caps["sessionCapabilities"]["close"].is_object() {
+        rpc.setup_call(3, "session/close", json!({"sessionId":id}))
+            .await?;
+    }
+    Ok(commands)
+}
+
 async fn fresh_modes<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     rpc: &mut Rpc<R, W>,
     cwd: &str,
@@ -335,6 +411,39 @@ pub(super) fn update(session: &str, msg: Value) -> Result<Update> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn advertised_commands_can_arrive_on_either_side_of_session_setup() {
+        for early in [true, false] {
+            let init = json!({"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}});
+            let open = json!({"id":2,"result":{}});
+            let update = |id| json!({"method":"session/update","params":{"sessionId":id,"update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"project:review","description":"Review changes","input":{"hint":"branch"}}]}}});
+            let matching = update("saved");
+            let replies = if early {
+                [init, matching, open]
+            } else {
+                [init, open, matching]
+            };
+            let lines = replies
+                .iter()
+                .map(|r| r.to_string() + "\n")
+                .collect::<String>();
+            let mut requests = Vec::new();
+            let list = read_commands(
+                &mut Rpc::new(lines.as_bytes(), &mut requests),
+                "/project",
+                "saved",
+            )
+            .await
+            .unwrap();
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].name, "/project:review");
+            assert_eq!(list[0].argument_hint.as_deref(), Some("branch"));
+            let requests = String::from_utf8(requests).unwrap();
+            assert!(requests.contains("session/resume"));
+            assert!(!requests.contains("session/prompt"));
+        }
+    }
 
     fn options(current: &str) -> Value {
         json!({

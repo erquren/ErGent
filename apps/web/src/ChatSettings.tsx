@@ -26,6 +26,27 @@ export interface ModelCatalog {
   };
 }
 
+export function effectiveChatModel(
+  settings: ChatSettings,
+  models?: ChatModel[],
+  defaults?: ModelCatalog["defaults"] | null,
+) {
+  const id = settings.model ?? defaults?.model;
+  const model = models?.find((m) => (id ? m.id === id : m.isDefault));
+  const sameModel = !settings.model || settings.model === defaults?.model;
+  const configuredEffort =
+    settings.reasoningEffort ?? (sameModel ? defaults?.reasoningEffort : null);
+  return {
+    name: model?.displayName || id || model?.id,
+    model,
+    configuredEffort,
+    effort: configuredEffort || model?.defaultReasoningEffort,
+    tier:
+      settings.serviceTier ??
+      (sameModel || model?.supportsFast ? defaults?.serviceTier : null),
+  };
+}
+
 export function useChatModelCatalog(
   machineId: string,
   provider: ChatProvider,

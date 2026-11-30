@@ -68,7 +68,11 @@ pub async fn agent_upgrade(
         ChatSupport::Basic
     } else if enabled("x-ergent-chat-inference") && enabled("x-ergent-codex-library") {
         if enabled("x-ergent-chat-providers") && enabled("x-ergent-chat-permissions") {
-            ChatSupport::Permissions
+            if enabled("x-ergent-chat-cli") {
+                ChatSupport::Cli
+            } else {
+                ChatSupport::Permissions
+            }
         } else if enabled("x-ergent-chat-providers") {
             ChatSupport::Providers
         } else {
@@ -211,7 +215,7 @@ async fn agent_socket(
                     match event {
                         AgentEvent::Chat { chat_id, event } => {
                             if chat_support == ChatSupport::None || epoch.is_none() {break;}
-                            if chat_id.starts_with("models/") || chat_id.starts_with("codex/") || chat_id.starts_with("permissions/") {
+                            if chat_id.starts_with("models/") || chat_id.starts_with("codex/") || chat_id.starts_with("permissions/") || chat_id.starts_with("cli/") {
                                 crate::chats::lookup_response(&app,&machine,&connection,&chat_id,event).await;
                             } else if crate::chats::record(&app.db, &machine, &connection, &chat_id, event).await.is_err() { break; }
                         }

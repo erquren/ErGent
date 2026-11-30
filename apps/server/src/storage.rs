@@ -125,6 +125,19 @@ pub async fn open(path: &Path) -> Result<SqlitePool> {
         .execute(&mut *tx)
         .await?;
     }
+    if sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM pragma_table_info('chats') WHERE name='context_tokens'",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+        == 0
+    {
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/0012_chat_context_usage.sql"
+        ))
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(db)
 }

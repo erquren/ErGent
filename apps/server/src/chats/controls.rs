@@ -284,6 +284,43 @@ pub(super) async fn permissions(
     ))
 }
 
+pub(super) async fn cli_data(
+    State(app): State<App>,
+    Path((id, query)): Path<(String, ergent_protocol::CliQuery)>,
+    headers: HeaderMap,
+) -> Reply {
+    let user = auth::identity(&app, &headers, false).await?.user;
+    let row = owned_chat(&mut *app.db.acquire().await?, &id, &user).await?;
+    let provider = stored_provider(&row)?;
+    let supported = match query {
+        ergent_protocol::CliQuery::Commands => !provider.uses_app_server(),
+        _ => provider.uses_app_server(),
+    };
+    if !supported {
+        return Err(invalid("此工具不支持该查询"));
+    }
+    let (event, _) = lookup(
+        &app,
+        row.get("machine_id"),
+        &user,
+        ChatSupport::Cli,
+        "cli",
+        ChatCommand::ReadCli {
+            provider,
+            cwd: row.get("cwd"),
+            thread_id: row
+                .get::<Option<String>, _>("thread_id")
+                .unwrap_or_default(),
+            query,
+        },
+    )
+    .await?;
+    match event {
+        ChatEvent::CliData { data } => Ok(Json(json!({"data":data}))),
+        _ => Err(conflict("设备返回无效命令数据")),
+    }
+}
+
 pub(super) async fn lookup(
     app: &App,
     machine: &str,

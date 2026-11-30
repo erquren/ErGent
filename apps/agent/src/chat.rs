@@ -1,4 +1,5 @@
 use anyhow::{bail, ensure, Context, Result};
+mod cli;
 mod files;
 mod inference;
 mod library;
@@ -277,6 +278,16 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
     }
 
     async fn setup_call(&mut self, id: u64, method: &str, params: Value) -> Result<Value> {
+        self.setup_call_observing(id, method, params, |_| {}).await
+    }
+
+    async fn setup_call_observing(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        mut observe: impl FnMut(&Value),
+    ) -> Result<Value> {
         self.write(json!({"id":id,"method":method,"params":params}))
             .await?;
         timeout(RPC_TIMEOUT, async {
@@ -287,6 +298,8 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
                 }
                 if msg.get("method").is_some() && msg.get("id").is_some() {
                     self.unsupported(&msg["id"]).await?;
+                } else {
+                    observe(&msg);
                 }
             }
         })
@@ -507,6 +520,20 @@ async fn run(
     out: &Output,
     control: mpsc::Receiver<ChatCommand>,
 ) -> Result<ChatEvent> {
+    if let ChatCommand::ReadCli {
+        provider,
+        cwd,
+        thread_id,
+        query,
+    } = command
+    {
+        return timeout(
+            Duration::from_secs(55),
+            cli::read(provider, &cwd, &thread_id, query),
+        )
+        .await
+        .context("读取 CLI 数据超时")?;
+    }
     if matches!(
         &command,
         ChatCommand::BrowseCodex { .. } | ChatCommand::SyncCodex { .. }
@@ -521,6 +548,13 @@ async fn run(
         };
     }
     let native = matches!(&command, ChatCommand::Turn { native: true, .. });
+    let report_usage = matches!(
+        &command,
+        ChatCommand::Turn {
+            report_usage: true,
+            ..
+        }
+    );
     let model_list = matches!(&command, ChatCommand::ListModels { .. });
     let (provider, cwd, thread_id, turn, mut settings) = match command {
         ChatCommand::ListModels { provider, cwd } => (provider, cwd, String::new(), None, None),
@@ -532,6 +566,7 @@ async fn run(
         ChatCommand::Turn {
             provider,
             native: _,
+            report_usage: _,
             cwd,
             thread_id,
             text,
@@ -647,6 +682,7 @@ async fn run(
             id,
             thread_id.is_empty(),
             interactive,
+            report_usage,
             out,
             control,
         )
@@ -850,6 +886,7 @@ async fn watch_turn<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     thread: &str,
     first_turn: bool,
     interactive: bool,
+    report_usage: bool,
     out: &Output,
     mut controls: mpsc::Receiver<ChatCommand>,
 ) -> Result<ChatEvent> {
@@ -1002,6 +1039,18 @@ async fn watch_turn<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                         continue;
                     }
                     match method {
+                        Some("thread/tokenUsage/updated") if report_usage => {
+                            let usage = &p["tokenUsage"];
+                            if let Some(tokens) =
+                                usage["last"]["totalTokens"].as_i64().filter(|n| *n >= 0)
+                            {
+                                out.send(ChatEvent::ContextUsage {
+                                    tokens,
+                                    window: usage["modelContextWindow"].as_i64().filter(|n| *n > 0),
+                                })
+                                .await?;
+                            }
+                        }
                         Some("turn/started") if turn_id.is_empty() => {
                             turn_id = tid.context("Codex 事件缺少 turn ID")?.into();
                             started(out, thread, &turn_id, first_turn, interactive).await?;
@@ -1230,11 +1279,22 @@ mod tests {
                 chat_id: Uuid::new_v4().to_string(),
                 events,
             };
-            watch_turn(&mut Rpc::new(ar, aw), "thread", false, true, &out, controls).await
+            watch_turn(
+                &mut Rpc::new(ar, aw),
+                "thread",
+                false,
+                true,
+                true,
+                &out,
+                controls,
+            )
+            .await
         });
         timeout(Duration::from_secs(4),async {
             native.write(json!({"id":3,"result":{"turn":{"id":"turn-a"}}})).await.unwrap();
             assert!(matches!(rx.recv().await.unwrap(),AgentEvent::Chat{event:ChatEvent::TurnStarted{turn_id},..} if turn_id=="turn-a"));
+            native.write(json!({"method":"thread/tokenUsage/updated","params":{"threadId":"thread","turnId":"turn-a","tokenUsage":{"last":{"totalTokens":1200},"total":{"totalTokens":8000},"modelContextWindow":64000}}})).await.unwrap();
+            assert!(matches!(rx.recv().await.unwrap(),AgentEvent::Chat{event:ChatEvent::ContextUsage{tokens:1200,window:Some(64000)},..}));
             native.write(json!({"id":"native-q","method":"item/tool/requestUserInput","params":{"threadId":"thread","turnId":"turn-a","questions":[
                 {"id":"action","header":"Action","question":"What next?","options":[{"label":"Test","description":"Run tests"}]},
                 {"id":"token","header":"Key","question":"Key?","isSecret":true,"options":null}]}})).await.unwrap();
@@ -1335,7 +1395,7 @@ mod tests {
                 chat_id: "test".into(),
                 events,
             };
-            watch_turn(&mut client, "thread", true, false, &out, controls)
+            watch_turn(&mut client, "thread", true, false, false, &out, controls)
                 .await
                 .unwrap()
         });

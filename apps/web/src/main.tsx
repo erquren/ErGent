@@ -60,6 +60,7 @@ import type { InitialChatDraft } from "./ChatView";
 import "./chat.css";
 import {
   useChats,
+  nextChatTitle,
   providerNames,
   usesAppServer,
   type AppServerProvider,
@@ -1266,11 +1267,26 @@ function App() {
               }}
               onSnapshot={observeChat}
               onNewChat={
-                machine?.online && connected
-                  ? (cwd) => newChat(machine, cwd, activeChat.provider)
+                machine?.online && connected && !busy
+                  ? (provider, cwd, settings, createKey) =>
+                      void createChat({
+                        machineId: machine.id,
+                        provider,
+                        cwd,
+                        settings,
+                        createKey,
+                        title: nextChatTitle(chats, machine.id, provider),
+                      })
                   : undefined
               }
-              onResumeChat={machine ? () => openChatManager(machine) : undefined}
+              onResumeChat={
+                machine?.online &&
+                connected &&
+                capabilities.get(machine.id)?.codexLibrary
+                  ? (provider) =>
+                      setLibrary({ machineId: machine.id, provider })
+                  : undefined
+              }
             />
           </Suspense>
         ) : active ? (
