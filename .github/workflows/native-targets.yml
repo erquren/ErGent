@@ -1,0 +1,22 @@
+name: Native release targets
+
+on:
+  workflow_call:
+    outputs:
+      matrix:
+        value: ${{ jobs.targets.outputs.matrix }}
+
+permissions:
+  contents: read
+
+jobs:
+  targets:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: select
+        run: |
+          matrix=$(python3 scripts/package.py --ci-matrix)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"

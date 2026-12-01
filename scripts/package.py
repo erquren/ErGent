@@ -22,6 +22,20 @@ TARGETS = {
     'macos-x86_64': 'x86_64-apple-darwin',
     'macos-arm64': 'aarch64-apple-darwin',
 }
+RUNNERS = {
+    'windows-x86_64': 'windows-2022',
+    'windows-arm64': 'windows-11-arm',
+    'linux-x86_64': 'ubuntu-22.04',
+    'linux-arm64': 'ubuntu-22.04-arm',
+    'macos-x86_64': 'macos-15-intel',
+    'macos-arm64': 'macos-15',
+}
+
+
+def release_targets(version):
+    major, minor, _ = version.split('.', 2)
+    return {name: triple for name, triple in TARGETS.items()
+            if name != 'macos-x86_64' or (int(major), int(minor)) < (2, 3)}
 
 
 def native_target():
@@ -73,16 +87,25 @@ def validate_versions(metadata, web_version, expected_version=None):
 
 
 def main():
+    web_version = json.loads((ROOT / 'apps/web/package.json').read_text(encoding='utf-8'))['version']
+    targets = release_targets(web_version)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--target', choices=TARGETS, help='Defaults to the native OS/CPU; use Release CI for all six.')
+    parser.add_argument('--target', choices=targets, help='Defaults to the native OS/CPU.')
     parser.add_argument('--out-dir', type=Path, default=ROOT / 'release')
     parser.add_argument('--expect-version', help='Fail if this version/tag differs from Server, Agent or web versions.')
     parser.add_argument('--list-targets', action='store_true')
+    parser.add_argument('--ci-matrix', action='store_true', help='Print the Actions build matrix for this version.')
     args = parser.parse_args()
     if args.list_targets:
-        print(json.dumps(TARGETS, indent=2))
+        print(json.dumps(targets, indent=2))
+        return
+    if args.ci_matrix:
+        print(json.dumps({'include': [{'runner': RUNNERS[name], 'target': name, 'triple': triple}
+                                      for name, triple in targets.items()]}))
         return
     target = args.target or native_target()
+    if target not in targets:
+        parser.error(f'{web_version} has no native package for {target}.')
     if target != native_target():
         parser.error(f'{target} requires its matching host. Use the GitHub Actions Release workflow to build all platforms.')
     env = build_env()
@@ -91,12 +114,11 @@ def main():
     if not cargo or not pnpm:
         parser.error('Install Rust (rust-toolchain.toml), Node.js 22 and pnpm 10.17.1 first.')
     metadata = json.loads(run([cargo, 'metadata', '--no-deps', '--format-version', '1', '--locked'], env, True))
-    web_version = json.loads((ROOT / 'apps/web/package.json').read_text(encoding='utf-8'))['version']
     try:
         version = validate_versions(metadata, web_version, args.expect_version)
     except ValueError as error:
         parser.error(str(error))
-    triple = TARGETS[target]
+    triple = targets[target]
     # Isolate release builds from running development services and inherited target dirs.
     env['CARGO_TARGET_DIR'] = str(ROOT / 'target/package')
     if target.startswith('macos'):

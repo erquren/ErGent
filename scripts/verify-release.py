@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import tarfile
 import zipfile
-from package import TARGETS, sha256
+from package import release_targets, sha256
 
 
 def verify(archive):
@@ -36,7 +36,8 @@ def verify(archive):
     contents = {name.removeprefix(root + '/'): data for name, data in entries}
     manifest = json.loads(contents.pop('manifest.json'))
     target = manifest['platform']
-    if TARGETS[target] != manifest['target']:
+    targets = release_targets(manifest['version'])
+    if target not in targets or targets[target] != manifest['target']:
         raise ValueError('Wrong Rust target in manifest')
     extension = '.zip' if target.startswith('windows') else '.tar.gz'
     if archive.name != f"ergent-{manifest['version']}-{target}{extension}" or root + extension != archive.name:
@@ -70,8 +71,9 @@ def main():
         parser.error('No release archives found')
     manifests, checksums = zip(*(verify(path) for path in archives))
     if args.require_all:
-        if len(manifests) != len(TARGETS) or {m['platform'] for m in manifests} != set(TARGETS):
-            parser.error('A full release must contain exactly all six platforms')
+        expected = release_targets(manifests[0]['version'])
+        if len(manifests) != len(expected) or {m['platform'] for m in manifests} != set(expected):
+            parser.error('A full release must contain every platform supported by its version')
         if len({(m['version'], m['commit']) for m in manifests}) != 1 or any(m['dirty'] for m in manifests):
             parser.error('All release packages must come from the same clean commit and version')
         (args.directory / 'SHA256SUMS').write_text(''.join(checksums), encoding='utf-8')

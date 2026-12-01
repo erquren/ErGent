@@ -32,8 +32,8 @@ python3 scripts/package.py --expect-version v2.2.0
 
 ## CI/CD 与发布
 
-- 分支推送和 Pull Request 运行 `Check`，包含发布工具测试、Rust 格式/Clippy/测试、协议导出一致性及网页构建/E2E；Pull Request 另外运行六平台 `Package validation` 和双架构 `Docker validation`。
-- 原生包发布使用小写 `v2.2.0` 标签，并确保标签指向包含上述版本和文档修改的提交；大写 `V2.2.0` 不会触发 Release。`Release` 先调用同一套 `Check`，全部通过后才构建、校验并汇总六个平台的包及 `SHA256SUMS`。
+- 分支推送和 Pull Request 运行 `Check`，包含发布工具测试、Rust 格式/Clippy/测试、协议导出一致性及网页构建/E2E。Pull Request 也运行原生包 `Package validation` 和双架构 `Docker validation`。
+- 原生包发布使用小写版本标签（例如 `v2.2.0`），指向已更新版本和文档的提交。`Release` 在 `Check` 通过后构建该版本的全部安装包和 `SHA256SUMS`。v2.2 系列包含六个平台。从 v2.3.0 起发布五个平台，macOS 仅构建 ARM64。使用 `python3 scripts/package.py --list-targets` 查看当前项目版本的打包目标。
 - Release 不存在时创建含校验和的草稿，维护者检查附件和发布说明后手动公开；已存在时只补传缺失附件，同名附件须校验一致，不覆盖已有文件。在分支上手动运行 `Release` 只生成 Actions 构建产物；在版本标签上手动运行也会执行 Release 附件上传。
 - Docker 镜像通过独立的 `Docker image (manual)` 手动发布到 Docker Hub 的 `erquren/ergent`，默认只验证不上传；推送 `v2.2.0` 标签或公开原生包 Release 均不会自动发布镜像。分支或 Git 标签上的手动发布都使用项目版本作为镜像标签，例如 `2.2.0`；Rust 与网页版本必须一致，从 Git 标签运行时还要求其为 `v<项目版本>`。不再生成 SHA 镜像标签，不自动生成 `latest`；提交 SHA 保留在镜像元数据中。同版本再次发布会更新该标签，具体见 [Docker 发布说明](docker.md#可选手动镜像发布维护者)。
 - Docker 验证与正式发布均在原生 AMD64/ARM64 runner 上分别构建，不使用 QEMU。正式发布按 digest 上传各架构镜像，两者成功后合并到版本标签，并检查镜像索引包含两种架构。

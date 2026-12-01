@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish a verified six-platform bundle without replacing existing assets."""
+"""Publish the verified native bundles for a release without replacing existing assets."""
 import argparse
 import importlib.util
 import json
@@ -10,7 +10,7 @@ import sys
 import tempfile
 from urllib.parse import quote
 
-from package import TARGETS, sha256
+from package import release_targets, sha256
 
 
 class PublishError(RuntimeError):
@@ -116,8 +116,9 @@ def verified_files(directory, tag, commit):
     verifier = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(verifier)
     archives = sorted([*directory.glob('ergent-*.zip'), *directory.glob('ergent-*.tar.gz')])
-    if len(archives) != len(TARGETS):
-        raise PublishError('A release requires exactly six platform archives')
+    expected = release_targets(tag.removeprefix('v'))
+    if len(archives) != len(expected):
+        raise PublishError(f'{tag} requires exactly {len(expected)} platform archives')
     platforms, checksum_lines, files = [], [], {}
     for path in archives:
         sidecar = path.with_name(path.name + '.sha256')
@@ -131,8 +132,8 @@ def verified_files(directory, tag, commit):
         checksum_lines.append(checksum)
         files[path.name] = path
         files[sidecar.name] = sidecar
-    if len(set(platforms)) != len(TARGETS) or set(platforms) != set(TARGETS):
-        raise PublishError('A release requires all six distinct platforms')
+    if set(platforms) != set(expected):
+        raise PublishError(f'{tag} requires a distinct archive for every supported platform')
     sums = directory / 'SHA256SUMS'
     if sums.is_symlink() or not sums.is_file():
         raise PublishError('SHA256SUMS must be a regular file')

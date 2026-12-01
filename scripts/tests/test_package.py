@@ -23,6 +23,25 @@ def metadata(server='1.2.0', agent='1.2.0'):
 
 
 class VersionTests(unittest.TestCase):
+    def test_ci_matrix_drops_only_intel_mac_from_2_3(self):
+        for version, intel in [('2.2.9', True), ('2.3.0', False), ('2.10.0', False), ('3.0.0', False)]:
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                web = root / 'apps/web'
+                web.mkdir(parents=True)
+                (web / 'package.json').write_text(json.dumps({'version': version}), encoding='utf-8')
+                output = io.StringIO()
+                with (mock.patch.object(package, 'ROOT', root),
+                      mock.patch.object(sys, 'argv', ['package.py', '--ci-matrix']),
+                      contextlib.redirect_stdout(output)):
+                    package.main()
+                entries = json.loads(output.getvalue())['include']
+                expected = set(package.TARGETS)
+                if not intel:
+                    expected.remove('macos-x86_64')
+                self.assertEqual({entry['target'] for entry in entries}, expected)
+                self.assertEqual(any(entry['runner'] == 'macos-15-intel' for entry in entries), intel)
+
     def test_matching_versions_accept_optional_version_or_tag(self):
         for expected in (None, '1.2.0', 'v1.2.0'):
             with self.subTest(expected=expected):

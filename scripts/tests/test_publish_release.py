@@ -16,6 +16,7 @@ import zipfile
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
+from package import TARGETS
 SPEC = importlib.util.spec_from_file_location('publish_release', SCRIPTS / 'publish-release.py')
 publisher = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(publisher)
@@ -45,7 +46,7 @@ def make_archive(directory, platform, *, version='1.0.0', commit=COMMIT,
         'idleUpdateProtocol': 1,
         'nativeUpdater': True,
         'platform': platform,
-        'target': 'wrong-target' if wrong_target else publisher.TARGETS[platform],
+        'target': 'wrong-target' if wrong_target else TARGETS[platform],
         'version': version,
         'commit': commit,
         'dirty': dirty,
@@ -88,7 +89,7 @@ def refresh_sums(directory):
 
 
 def fixture_files(directory):
-    for platform in publisher.TARGETS:
+    for platform in publisher.release_targets('1.0.0'):
         make_archive(directory, platform)
     refresh_sums(directory)
     return {path.name: path for path in directory.iterdir()}
@@ -224,6 +225,19 @@ class PublishTests(unittest.TestCase):
     def test_fixture_has_thirteen_verified_files(self):
         self.assertEqual(set(self.files), set(publisher.verified_files(self.directory, TAG, COMMIT)))
         self.assertEqual(13, len(self.files))
+
+    def test_2_3_publishes_five_archives_and_rejects_an_extra_intel_mac(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for platform in ('linux-x86_64', 'linux-arm64', 'windows-x86_64', 'windows-arm64', 'macos-arm64'):
+                make_archive(directory, platform, version='2.3.0')
+            verify = [sys.executable, str(SCRIPTS / 'verify-release.py'), str(directory), '--require-all']
+            subprocess.run(verify, capture_output=True, check=True)
+            self.assertEqual(len(publisher.verified_files(directory, 'v2.3.0', COMMIT)), 11)
+            make_archive(directory, 'macos-x86_64', version='2.3.0')
+            self.assertNotEqual(subprocess.run(verify, capture_output=True).returncode, 0)
+            with self.assertRaises(publisher.PublishError):
+                publisher.verified_files(directory, 'v2.3.0', COMMIT)
 
     def test_absent_release_created_draft(self):
         github = FakeGitHub(self.files, existing=False)
@@ -411,7 +425,7 @@ class PublishTests(unittest.TestCase):
     def test_archive_wrong_version_is_rejected(self):
         for path in self.directory.iterdir():
             path.unlink()
-        for platform in publisher.TARGETS:
+        for platform in publisher.release_targets('1.0.1'):
             make_archive(self.directory, platform, version='1.0.1')
         refresh_sums(self.directory)
         self.assert_rejected_without_upload(FakeGitHub(self.files))

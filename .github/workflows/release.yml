@@ -12,19 +12,15 @@ jobs:
   checks:
     uses: ./.github/workflows/check.yml
 
+  targets:
+    uses: ./.github/workflows/native-targets.yml
+
   package:
-    needs: checks
+    needs: [checks, targets]
     name: Package ${{ matrix.target }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { runner: windows-2022, target: windows-x86_64, triple: x86_64-pc-windows-msvc }
-          - { runner: windows-11-arm, target: windows-arm64, triple: aarch64-pc-windows-msvc }
-          - { runner: ubuntu-22.04, target: linux-x86_64, triple: x86_64-unknown-linux-gnu }
-          - { runner: ubuntu-22.04-arm, target: linux-arm64, triple: aarch64-unknown-linux-gnu }
-          - { runner: macos-15-intel, target: macos-x86_64, triple: x86_64-apple-darwin }
-          - { runner: macos-15, target: macos-arm64, triple: aarch64-apple-darwin }
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -82,7 +78,7 @@ jobs:
           pattern: ergent-*
           path: release
           merge-multiple: true
-      - name: Require all six packages and generate checksums
+      - name: Require every native package for this version and generate checksums
         run: python3 scripts/verify-release.py release --require-all
       - uses: actions/upload-artifact@v4
         with:

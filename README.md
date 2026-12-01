@@ -20,7 +20,7 @@ A personal development workspace in your browser, with native Agents exposing re
 
 **当前版本：v2.2.0** · [下载发布包](https://github.com/erquren/ErGent/releases/tag/v2.2.0) · [v2.2.0 源码](https://github.com/erquren/ErGent/tree/v2.2.0) · [Docker Hub](https://hub.docker.com/r/erquren/ergent)
 
-原生包支持 Windows、Linux、macOS 的 x86_64 / ARM64；Docker 镜像支持 Linux amd64 / arm64，具体标签以实际发布结果为准。
+v2.2 系列的原生包覆盖 Windows、Linux、macOS 的 x86_64 和 ARM64。从 v2.3.0 起，macOS 只提供 Apple Silicon（ARM64）安装包，Intel Mac 可使用 v2.2 系列。Windows 和 Linux 继续提供两种架构。Docker 镜像支持 Linux amd64 / arm64，具体标签以实际发布结果为准。
 
 ## v2.2.0 更新内容
 
