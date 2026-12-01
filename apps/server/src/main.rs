@@ -359,8 +359,9 @@ async fn main() -> anyhow::Result<()> {
                 allowed_origins.push(extra);
             }
             // Reserve both the endpoint and the database before migrations or recovery writes.
+            let shutdown = shutdown_signal();
             let listener = tokio::net::TcpListener::bind(listen).await?;
-            let _instance = lock_database(&cli.database)?;
+            let _instance = lock_database(&cli.database, update.update_control.is_some())?;
             let db = database().await?;
             setup::console_code(&db, false).await?;
             let mut hub = Hub::default();
@@ -444,7 +445,6 @@ async fn main() -> anyhow::Result<()> {
                     },
                 ))
                 .with_state(app.clone());
-            let shutdown = shutdown_signal();
             if !web.join("index.html").is_file() {
                 tracing::warn!(web = %web.display(), "未找到网页 index.html；部署包请用 start-server.sh 或 --web ./web / Missing web index.html; use start-server.sh or --web ./web");
             }
@@ -503,7 +503,10 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn lock_database(database: &std::path::Path) -> anyhow::Result<std::fs::File> {
+fn lock_database(
+    database: &std::path::Path,
+    managed_worker: bool,
+) -> anyhow::Result<std::fs::File> {
     let mut name = database.as_os_str().to_os_string();
     name.push(".run.lock");
     let path = PathBuf::from(name);
@@ -516,8 +519,12 @@ fn lock_database(database: &std::path::Path) -> anyhow::Result<std::fs::File> {
         .read(true)
         .write(true)
         .open(path)?;
-    file.try_lock()
-        .map_err(|e| anyhow::anyhow!("无法独占 Server 数据库: {e}"))?;
+    if managed_worker {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    }
+    .map_err(|e| anyhow::anyhow!("无法取得 Server 数据库运行锁: {e}"))?;
     Ok(file)
 }
 

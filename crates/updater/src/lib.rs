@@ -39,6 +39,12 @@ enum RunMode {
     Autoupdate,
 }
 
+impl RunOptions {
+    fn enabled(&self) -> bool {
+        self.autoupdate || self.mode.is_some()
+    }
+}
+
 #[derive(Default)]
 pub struct Installation {
     pub directory: Option<PathBuf>,
@@ -69,15 +75,19 @@ fn suffix(path: &Path, tail: &str) -> PathBuf {
     name.into()
 }
 
-fn lock(path: &Path) -> Result<fs::File> {
+fn lock(path: &Path, exclusive: bool) -> Result<fs::File> {
     let file = fs::File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(path)?;
-    file.try_lock()
-        .with_context(|| format!("cannot acquire {}", path.display()))?;
+    if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    }
+    .with_context(|| format!("cannot acquire {}", path.display()))?;
     Ok(file)
 }
 
@@ -209,7 +219,7 @@ async fn supervise(
     launch: impl Fn(&Path, &Path) -> Command,
     stop: impl Future<Output = ()>,
 ) -> Result<i32> {
-    let _lock = lock(&state.join("supervisor.lock"))?;
+    let _lock = lock(&state.join("supervisor.lock"), true)?;
     let mut selection: Selection = match fs::File::open(state.join("current.json")) {
         Ok(file) => serde_json::from_reader(file)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Selection {
@@ -256,7 +266,7 @@ async fn supervise(
                     return Ok(code);
                 };
                 if role == Role::Server {
-                    let _exclusive = lock(&suffix(data, ".run.lock"))?;
+                    let _exclusive = lock(&suffix(data, ".run.lock"), true)?;
                     snapshot(&backup, data)?;
                 }
                 selection = Selection {
@@ -369,23 +379,31 @@ fn package_directory() -> Result<Option<PathBuf>> {
 
 /// Route to the installed release before opening resources. Only opted-in runs poll GitHub.
 pub async fn dispatch(role: Role, data: &Path, run: Option<&RunOptions>) -> Result<Installation> {
-    let Some(initial) = package_directory()? else {
-        return Ok(Installation::default());
-    };
+    let directory = package_directory()?;
     if run.is_some_and(|options| options.update_control.is_some()) {
         return Ok(Installation {
-            directory: Some(initial),
+            directory,
             _launch_lock: None,
         });
     }
     let data = std::path::absolute(data)?;
-    let launch_lock = if run.is_some() {
-        if let Some(parent) = data.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        Some(lock(&suffix(&data, ".launch.lock"))?)
-    } else {
-        None
+    let launch_lock =
+        if let Some(options) = run.filter(|_| directory.is_some() || role == Role::Server) {
+            if let Some(parent) = data.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            // Ordinary servers may share SQLite. All of them must be gone before
+            // an updater takes ownership, even when a plain server runs from source.
+            let exclusive = role == Role::Agent || (directory.is_some() && options.enabled());
+            Some(lock(&suffix(&data, ".launch.lock"), exclusive)?)
+        } else {
+            None
+        };
+    let Some(initial) = directory else {
+        return Ok(Installation {
+            directory: None,
+            _launch_lock: launch_lock,
+        });
     };
     let state = suffix(&data, ".updates");
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -414,7 +432,7 @@ pub async fn dispatch(role: Role, data: &Path, run: Option<&RunOptions>) -> Resu
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    if !run.is_some_and(|options| options.autoupdate || options.mode.is_some()) {
+    if !run.is_some_and(RunOptions::enabled) {
         return Ok(Installation {
             directory: Some(initial),
             _launch_lock: launch_lock,

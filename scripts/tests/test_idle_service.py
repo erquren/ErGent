@@ -98,6 +98,13 @@ class IdleServiceTests(unittest.TestCase):
                 except urllib.error.URLError:
                     return False
             eventually(serves_bundled_ui)
+            # Use a different port so the database lock alone excludes a concurrent upgrade.
+            competing = [server[0].args[0], 'run', '--listen', '127.0.0.1:0']
+            if not server_option:
+                competing.append('--autoupdate')
+            other = subprocess.run(competing, env=env, cwd=root, capture_output=True, timeout=5)
+            self.assertNotEqual(other.returncode, 0)
+            self.assertIn(b'.launch.lock', other.stderr)
             token = uuid.uuid4().hex
             digest = hashlib.sha256(token.encode()).hexdigest()
             with contextlib.closing(sqlite3.connect(db)) as conn:
