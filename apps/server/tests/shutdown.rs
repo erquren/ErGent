@@ -74,6 +74,7 @@ impl Drop for RunningServer {
 async fn sigterm_waits_for_active_agent_database_cleanup() {
     use futures_util::StreamExt;
     use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     let temp = tempfile::tempdir().unwrap();
@@ -93,10 +94,25 @@ async fn sigterm_waits_for_active_agent_database_cleanup() {
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(10);
-    while TcpStream::connect(address).is_err() {
+    let mut stream = loop {
+        if let Ok(stream) = TcpStream::connect(address) {
+            break stream;
+        }
         assert!(Instant::now() < deadline && server.0.try_wait().unwrap().is_none());
         tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    };
+    // The port is reserved before migrations. Wait for application readiness before seeding the database.
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        stream,
+        "GET /health/ready HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let db = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(&database),
     )
