@@ -847,7 +847,7 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 
 [[package]]
 name = "ergent-cli-input"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "crossterm",
  "nix",
@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "ergent-client"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "ergent-protocol"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "ergent-server"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "ergent-terminal"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -947,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "ergent-updater"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "clap",

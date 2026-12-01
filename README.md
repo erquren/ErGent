@@ -18,9 +18,15 @@ ErGent 是一个浏览器里的个人开发工作台，用于集中访问多台�
 
 A personal development workspace in your browser, with native Agents exposing real shell terminals across your devices.
 
-**当前版本：v2.1.0** · [下载发布包](https://github.com/erquren/ErGent/releases/tag/v2.1.0) · [v2.1.0 源码](https://github.com/erquren/ErGent/tree/v2.1.0) · [Docker Hub](https://hub.docker.com/r/erquren/ergent)
+**当前版本：v2.2.0** · [下载发布包](https://github.com/erquren/ErGent/releases/tag/v2.2.0) · [v2.2.0 源码](https://github.com/erquren/ErGent/tree/v2.2.0) · [Docker Hub](https://hub.docker.com/r/erquren/ergent)
 
 原生包支持 Windows、Linux、macOS 的 x86_64 / ARM64；Docker 镜像支持 Linux amd64 / arm64，具体标签以实际发布结果为准。
+
+## v2.2.0 更新内容
+
+- 原生服务端和客户端可以分别用 `ergent-server run --autoupdate` 和 `ergent-client run --autoupdate` 启用空闲自动升级。普通 `run` 默认关闭更新检查。
+- 更新器从 GitHub Release 下载对应平台的安装包，校验 SHA-256。终端仍在运行、对话正在执行或等待审批和回答时，继续使用当前版本。
+- 从 v2.1.0 首次接入需在任务结束后手动安装完整的 v2.2.0 原生包。Docker 部署继续手动升级。[升级指南](docs/upgrade.md)
 
 ## v2.1.0 更新内容
 
