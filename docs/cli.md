@@ -13,6 +13,7 @@
 ./ergent-server admin-create --help
 ./ergent-server login-unblock --help
 ./ergent-client --help
+./ergent-client run --help
 ./ergent-client enroll --help
 ```
 
@@ -23,6 +24,7 @@
 | 命令 | 用途 |
 | --- | --- |
 | `ergent-server run` | 启动服务端与网页 |
+| `ergent-server run --autoupdate` | 启动原生包服务端，检查更新并在空闲时升级 |
 | `ergent-server setup-code` | 在真实交互终端领取或轮换首次初始化码 |
 | `ergent-server admin-create` | 通过终端输入密码创建账户 |
 | `ergent-server login-unblock IP` | 清除指定来源 IP 的登录限制并记录审计 |
@@ -36,7 +38,7 @@
 ./ergent-server --database /srv/ergent/server.db setup-code
 ```
 
-完整原生包的 `run` 默认加载当前版本的 `web/` 并进行空闲自动升级。源码构建的网页目录默认为 `apps/web/dist`。可用 `--web` 指向自定义目录。
+完整原生包的 `run` 默认加载当前版本的 `web/`，自动升级默认关闭。源码构建的网页目录默认为 `apps/web/dist`。可用 `--web` 指向自定义目录。
 
 ### run 常用参数
 
@@ -81,6 +83,7 @@
 | --- | --- |
 | `ergent-client enroll --server URL --name NAME` | 输入一次性令牌并注册设备 |
 | `ergent-client run` | 使用已保存的配置连接服务端 |
+| `ergent-client run --autoupdate` | 连接服务端，检查原生包更新并在客户端空闲时升级 |
 | `ergent-client doctor` | 检查运行环境 |
 | `ergent-client setup-codex` | 安装 Codex hooks |
 | `ergent-client codex [ARGS...]` | 启动 Codex 并接收完成通知 |

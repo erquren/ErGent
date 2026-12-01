@@ -26,7 +26,7 @@ Windows PowerShell：
 
 浏览器打开 **http://127.0.0.1:7777**。此模式仅用于本机回环 HTTP；默认数据库是包目录下的 `.local/server.db`。
 
-解压完整原生包后，直接执行 `./ergent-server run`（Windows 使用 `.\ergent-server.exe run`）即可加载包内网页并启用空闲自动升级。启动脚本使用相同的入口。沿用已有工作目录以及数据库、TLS 和监听参数。[升级说明](upgrade.md)
+解压完整原生包后，执行 `./ergent-server run`（Windows 使用 `.\ergent-server.exe run`）即可加载包内网页。自动升级默认关闭，需要时用 `./ergent-server run --autoupdate` 开启。启动脚本也接受 `--autoupdate`。沿用已有工作目录以及数据库、TLS 和监听参数。[升级说明](upgrade.md)
 
 ### 原生 HTTPS
 

@@ -74,8 +74,8 @@ enum Command {
         after_help = "部署包推荐 / Package: ./start-server.sh --tls-mode proxy --origin https://example.com\n本机开发 / Local: ./start-server.sh --tls-mode dev-http\n--origin 不启用 TLS / does not enable TLS. direct needs --tls-cert + --tls-key; proxy requires an HTTPS reverse proxy.\n首次设置 / First setup: exact HTTPS or loopback HTTP (SSH). admin-create only replaces setup; log in over HTTPS/SSH."
     )]
     Run {
-        #[arg(long, hide = true)]
-        update_control: Option<PathBuf>,
+        #[command(flatten)]
+        update: ergent_updater::RunOptions,
         #[command(flatten)]
         login_policy: login_guard::Policy,
         #[arg(long, env = "ERGENT_LISTEN", default_value = "127.0.0.1:7777")]
@@ -96,9 +96,9 @@ enum Command {
         /// 开发专用任意来源，不放宽首次设置 / Dev-only any origin; setup remains restricted.
         #[arg(long)]
         allow_any_origin: bool,
-        #[arg(long, env = "ERGENT_WEB", default_value = "apps/web/dist")]
+        #[arg(long, env = "ERGENT_WEB")]
         /// 网页目录；部署包用 ./web / Static directory; package uses ./web.
-        web: PathBuf,
+        web: Option<PathBuf>,
         /// direct=原生 TLS / native TLS; proxy=TLS 反代 / TLS proxy; dev-http=本机 HTTP / local HTTP.
         #[arg(long, env = "ERGENT_TLS_MODE", value_enum)]
         tls_mode: Option<TlsMode>,
@@ -289,20 +289,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let cli = Cli::parse();
-    let service = matches!(cli.command, Command::Run { .. });
-    if !matches!(
-        cli.command,
-        Command::Run {
-            update_control: Some(_),
-            ..
-        }
-    ) {
-        if let Some(code) =
-            ergent_updater::dispatch(ergent_updater::Role::Server, &cli.database, service).await?
-        {
-            std::process::exit(code);
-        }
-    }
+    let run = match &cli.command {
+        Command::Run { update, .. } => Some(update),
+        _ => None,
+    };
+    let installation =
+        ergent_updater::dispatch(ergent_updater::Role::Server, &cli.database, run).await?;
     let database = || storage::open(&cli.database);
     match cli.command {
         Command::SetupCode => setup::console_code(&database().await?, true).await?,
@@ -319,7 +311,7 @@ async fn main() -> anyhow::Result<()> {
             );
         }
         Command::Run {
-            update_control,
+            update,
             login_policy,
             listen,
             origin,
@@ -332,6 +324,10 @@ async fn main() -> anyhow::Result<()> {
             tls_cert,
             tls_key,
         } => {
+            let web = web.unwrap_or_else(|| match &installation.directory {
+                Some(dir) => dir.join("web"),
+                None => PathBuf::from("apps/web/dist"),
+            });
             login_policy.validate()?;
             let parsed = origin::validate(&origin, allow_insecure_lan)?;
             let sso = sso::Sso::from_env(&origin)?.map(Arc::new);
@@ -476,7 +472,7 @@ async fn main() -> anyhow::Result<()> {
                         .await
                 }
             };
-            let control = ergent_protocol::update::UpdateControl::new(update_control);
+            let control = ergent_protocol::update::UpdateControl::new(update.update_control);
             control.mark("ready")?;
             tokio::pin!(serve);
             tokio::select! {

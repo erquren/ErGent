@@ -23,6 +23,29 @@ use tokio::{
     time::sleep,
 };
 
+#[derive(clap::Args)]
+pub struct RunOptions {
+    /// 启用原生包空闲自动升级 / Check for updates and switch only when idle.
+    #[arg(long)]
+    autoupdate: bool,
+    #[arg(hide = true, value_enum)]
+    mode: Option<RunMode>,
+    #[arg(long, hide = true)]
+    pub update_control: Option<PathBuf>,
+}
+
+#[derive(Clone, clap::ValueEnum)]
+enum RunMode {
+    Autoupdate,
+}
+
+#[derive(Default)]
+pub struct Installation {
+    pub directory: Option<PathBuf>,
+    // Exclude a plain run throughout a supervised handoff, including backup and rollback.
+    _launch_lock: Option<fs::File>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Server,
@@ -330,8 +353,7 @@ fn service_command(
     command
 }
 
-/// Called after clap accepts the original invocation and before opening any service resources.
-pub async fn dispatch(role: Role, data: &Path, service: bool) -> Result<Option<i32>> {
+fn package_directory() -> Result<Option<PathBuf>> {
     let exe = std::env::current_exe()?;
     let initial = exe.parent().context("executable directory unavailable")?;
     // Source builds, standalone copied workers and Docker do not carry our release manifest.
@@ -342,7 +364,29 @@ pub async fn dispatch(role: Role, data: &Path, service: bool) -> Result<Option<i
     if manifest.get("nativeUpdater").and_then(|v| v.as_bool()) != Some(true) {
         return Ok(None);
     }
+    Ok(Some(initial.to_owned()))
+}
+
+/// Route to the installed release before opening resources. Only opted-in runs poll GitHub.
+pub async fn dispatch(role: Role, data: &Path, run: Option<&RunOptions>) -> Result<Installation> {
+    let Some(initial) = package_directory()? else {
+        return Ok(Installation::default());
+    };
+    if run.is_some_and(|options| options.update_control.is_some()) {
+        return Ok(Installation {
+            directory: Some(initial),
+            _launch_lock: None,
+        });
+    }
     let data = std::path::absolute(data)?;
+    let launch_lock = if run.is_some() {
+        if let Some(parent) = data.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        Some(lock(&suffix(&data, ".launch.lock"))?)
+    } else {
+        None
+    };
     let state = suffix(&data, ".updates");
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // A restart through the original install path must also pick up fixes to
@@ -351,7 +395,10 @@ pub async fn dispatch(role: Role, data: &Path, service: bool) -> Result<Option<i
         Ok(file) => {
             let selected: Selection = serde_json::from_reader(file)?;
             if selected.active.canonicalize()? != initial.canonicalize()? {
-                let mut command = service_command(role, initial, &selected.active, &args, service);
+                let mut command =
+                    service_command(role, &initial, &selected.active, &args, run.is_some());
+                // The selected executable repeats selection under the same lock.
+                drop(launch_lock);
                 #[cfg(unix)]
                 {
                     use std::os::unix::process::CommandExt;
@@ -360,15 +407,18 @@ pub async fn dispatch(role: Role, data: &Path, service: bool) -> Result<Option<i
                 #[cfg(windows)]
                 {
                     let _interrupt = tokio::signal::windows::ctrl_c()?;
-                    return Ok(Some(exit_code(command.status().await?)));
+                    std::process::exit(exit_code(command.status().await?));
                 }
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    if !service {
-        return Ok(None);
+    if !run.is_some_and(|options| options.autoupdate || options.mode.is_some()) {
+        return Ok(Installation {
+            directory: Some(initial),
+            _launch_lock: launch_lock,
+        });
     }
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -378,20 +428,20 @@ pub async fn dispatch(role: Role, data: &Path, service: bool) -> Result<Option<i
     }
     builder.recursive(true).create(&state)?;
     let launch = |bundle: &Path, control: &Path| {
-        let mut command = service_command(role, initial, bundle, &args, true);
+        let mut command = service_command(role, &initial, bundle, &args, true);
         command.arg("--update-control").arg(control);
         command
     };
-    Ok(Some(
+    std::process::exit(
         supervise(
             role,
             &data,
             &state,
-            initial,
+            &initial,
             &Github,
             launch,
             stop_signal()?,
         )
         .await?,
-    ))
+    )
 }

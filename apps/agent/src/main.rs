@@ -53,8 +53,8 @@ enum Command {
     },
     /// 连接服务并运行 / Connect and run.
     Run {
-        #[arg(long, hide = true)]
-        update_control: Option<PathBuf>,
+        #[command(flatten)]
+        update: ergent_updater::RunOptions,
     },
     /// 检查运行环境 / Check runtime environment.
     Doctor,
@@ -104,20 +104,12 @@ async fn main() -> Result<()> {
         )
         .init();
     let cli = Cli::parse();
-    let service = matches!(cli.command, Command::Run { .. });
-    if !matches!(
-        cli.command,
-        Command::Run {
-            update_control: Some(_),
-            ..
-        }
-    ) {
-        if let Some(code) =
-            ergent_updater::dispatch(ergent_updater::Role::Agent, &cli.config, service).await?
-        {
-            std::process::exit(code);
-        }
-    }
+    let run = match &cli.command {
+        Command::Run { update, .. } => Some(update),
+        _ => None,
+    };
+    let _installation =
+        ergent_updater::dispatch(ergent_updater::Role::Agent, &cli.config, run).await?;
     match cli.command {
         Command::Codex { args } => {
             tool_events::launch_codex(args).await?;
@@ -193,7 +185,7 @@ async fn main() -> Result<()> {
                 std::env::current_dir()?.display()
             );
         }
-        Command::Run { update_control } => {
+        Command::Run { update } => {
             let config: Config =
                 serde_json::from_slice(&std::fs::read(&cli.config).context("请先 enroll")?)?;
             server_url(&config.server)?;
@@ -214,7 +206,7 @@ async fn main() -> Result<()> {
             ));
             let event_listener = tool_events::listen(manager.clone()).await?;
             let close_limit = close_requests::limit();
-            let control = ergent_protocol::update::UpdateControl::new(update_control);
+            let control = ergent_protocol::update::UpdateControl::new(update.update_control);
             let mut delay = 1;
             loop {
                 manager.reset_connections();

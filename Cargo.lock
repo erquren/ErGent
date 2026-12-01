@@ -950,6 +950,7 @@ name = "ergent-updater"
 version = "2.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "flate2",
  "libc",
  "reqwest",

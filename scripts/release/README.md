@@ -5,16 +5,16 @@ Each archive includes Server, Agent, the web UI and launch scripts. No build too
 
 ## 空闲自动升级
 
-解压完整原生包后，照常运行 Server 或 Agent，即会自动检查更新。程序内置 HTTPS 下载与 SHA-256 校验，运行机器无需安装 Python、GitHub CLI、curl 或 wget。
+普通 `run` 直接启动当前已安装版本，自动升级默认关闭。要在本次运行中开启空闲自动升级，分别给 Server 或 Agent 加上 `--autoupdate`（也可写成 `run autoupdate`）。程序内置 HTTPS 下载与 SHA-256 校验，运行机器无需安装 Python、GitHub CLI、curl 或 wget。
 
 ```sh
-./ergent-server run
-./ergent-client run
+./ergent-server run --autoupdate
+./ergent-client run --autoupdate
 ```
 
 Windows 使用同名的 `.exe`。沿用原服务的工作目录、数据库、Agent 配置和 TLS 参数即可。
 
-默认在服务就绪后及此后每小时检查 `erquren/ErGent` 的最新稳定 Release，下载该标签下与本机平台匹配的包，并与 GitHub Release 资产记录的 SHA-256 比对。旧进程在下载和校验期间继续服务。
+开启后在服务就绪时及此后每小时检查 `erquren/ErGent` 的最新稳定 Release，下载该标签下与本机平台匹配的包，并与 GitHub Release 资产记录的 SHA-256 比对。旧进程在下载和校验期间继续服务。
 
 可通过服务环境变量 `ERGENT_UPDATE_VERSION=v2.3.0` 固定目标标签（示例版本）。同版本、旧版本和预发布版都会跳过。可以同时设置 `ERGENT_UPDATE_SHA256` 为从可信渠道单独取得的、本平台安装包的 64 个十六进制字符的 SHA-256 摘要。未固定摘要时，信任根是 GitHub 仓库的发布权限。摘要缺失或不一致会推迟升级。
 
