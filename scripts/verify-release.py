@@ -47,7 +47,8 @@ def verify(archive):
     if 'idleUpdateProtocol' in manifest:
         if manifest['idleUpdateProtocol'] != 1:
             raise ValueError('Unsupported idle update protocol')
-        required.add('auto_update.py')
+        if not manifest.get('nativeUpdater'):
+            required.add('auto_update.py')
     if not required.issubset(contents):
         raise ValueError('Required runtime files missing')
     allowed = required - {'web/index.html'}

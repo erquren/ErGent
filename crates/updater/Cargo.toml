@@ -1,0 +1,22 @@
+[package]
+name = "ergent-updater"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+sha2 = "0.10"
+semver = "1"
+flate2 = "1"
+tar = "0.4"
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

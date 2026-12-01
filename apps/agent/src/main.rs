@@ -104,6 +104,20 @@ async fn main() -> Result<()> {
         )
         .init();
     let cli = Cli::parse();
+    let service = matches!(cli.command, Command::Run { .. });
+    if !matches!(
+        cli.command,
+        Command::Run {
+            update_control: Some(_),
+            ..
+        }
+    ) {
+        if let Some(code) =
+            ergent_updater::dispatch(ergent_updater::Role::Agent, &cli.config, service).await?
+        {
+            std::process::exit(code);
+        }
+    }
     match cli.command {
         Command::Codex { args } => {
             tool_events::launch_codex(args).await?;

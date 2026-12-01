@@ -36,7 +36,7 @@
 ./ergent-server --database /srv/ergent/server.db setup-code
 ```
 
-二进制的默认网页目录是源码目录中的 `apps/web/dist`；原生包直接运行二进制时指定 `--web "$PWD/web"`。`start-server.sh` / `.cmd` 已选择包内网页目录，并把参数传给 `run`，不要再加一个 `run`。
+完整原生包的 `run` 默认加载当前版本的 `web/` 并进行空闲自动升级。源码构建的网页目录默认为 `apps/web/dist`。可用 `--web` 指向自定义目录。
 
 ### run 常用参数
 

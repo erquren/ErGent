@@ -5,16 +5,20 @@ Each archive includes Server, Agent, the web UI and launch scripts. No build too
 
 ## 空闲自动升级
 
-在含有本功能的原生包目录中执行下列命令。托管启动器需要 Python 3.11+，以及服务账号能够运行的 GitHub CLI。先用该账号完成 `gh auth login`。Linux 和 macOS 的 Python 命令通常是 `python3`。
+解压完整原生包后，照常运行 Server 或 Agent，即会自动检查更新。程序内置 HTTPS 下载与 SHA-256 校验，运行机器无需安装 Python、GitHub CLI、curl 或 wget。
 
 ```sh
-python auto_update.py server --database .local/server.db --tls-mode dev-http
-python auto_update.py agent --config .local/agent.json
+./ergent-server run
+./ergent-client run
 ```
 
-两条命令分别用于 Server 和 Agent，使用原部署的数据库、配置、工作目录和 TLS 参数。已有 Server 启动脚本也支持环境变量 `ERGENT_AUTO_UPDATE=idle`。将选定的命令作为服务启动命令，即可在以后启动时继续托管。
+Windows 使用同名的 `.exe`。沿用原服务的工作目录、数据库、Agent 配置和 TLS 参数即可。
 
-启动时及此后每小时检查 GitHub 的最新稳定版。下载、核对 SHA-256 和验证发布工作流签名均在旧进程运行期间完成。无人查看的终端、运行中的 CLI、等待用户审批或回答的对话都会推迟升级。等待期间可继续提交任务。繁忙、状态不明或连接着无法报告空闲的旧 Agent 时，Server 会继续等待。
+默认在服务就绪后及此后每小时检查 `erquren/ErGent` 的最新稳定 Release，下载该标签下与本机平台匹配的包，并与 GitHub Release 资产记录的 SHA-256 比对。旧进程在下载和校验期间继续服务。
+
+可通过服务环境变量 `ERGENT_UPDATE_VERSION=v2.3.0` 固定目标标签（示例版本）。同版本、旧版本和预发布版都会跳过。可以同时设置 `ERGENT_UPDATE_SHA256` 为从可信渠道单独取得的、本平台安装包的 64 个十六进制字符的 SHA-256 摘要。未固定摘要时，信任根是 GitHub 仓库的发布权限。摘要缺失或不一致会推迟升级。
+
+无人查看的终端、运行中的 CLI、等待用户审批或回答的对话都会推迟升级。等待期间可继续提交任务。繁忙、状态不明或连接着无法报告空闲的旧 Agent 时，Server 会继续等待。
 
 空闲交接会短暂断开连接；Server 停止后创建 SQLite 快照，再启动新版。新版启动失败且尚未开放任务入口时，启动器恢复旧版和数据库。同一失败版本在后续检查中跳过。数据文件旁的 `.updates` 目录保留当前版本指针、旧包和最近的升级前数据库快照，应按数据库权限保护。Docker 容器仍通过宿主机的镜像部署流程更新。
 
@@ -47,15 +51,7 @@ The default is local-only HTTP at the exact URL above, with `.local/server.db` i
 裸 `./start-server.sh` 仍兼容默认回环 HTTP；这里显式指定 `dev-http`，避免混淆部署模式。
 The bare script retains legacy loopback HTTP behavior; the example makes development HTTP explicit.
 
-如果自行运行二进制，必须指定包内网页路径；以下命令与上方启动脚本等价（在包目录执行）：
-When launching the binary directly, pass the bundled web path explicitly:
-
-```sh
-./ergent-server run --web "$PWD/web" --tls-mode dev-http
-```
-
-Windows PowerShell 对应 `./ergent-server.exe run --web "$PWD/web" --tls-mode dev-http`。二进制默认网页路径是源码目录的 `apps/web/dist`，直接执行 `ergent-server run` 可能找不到发布包网页。
-The binary's default `apps/web/dist` is for source builds, not the extracted archive.
+直接运行 `./ergent-server run --tls-mode dev-http` 会加载当前版本的包内网页。Windows 对应 `.\ergent-server.exe run --tls-mode dev-http`。显式传入 `--web` 可以固定使用自定义网页目录。
 
 **路径一致 / Same database:** 下文管理命令均在包目录运行。若使用了 `--database` 或 `ERGENT_DATABASE`，将所有 `.local/server.db` 替换为 Server 实际使用的同一文件；后台服务建议使用绝对路径。原生包默认路径不是 Docker 的 `/data/server.db`。
 Run management commands from the same package directory, or pass the same absolute database path everywhere. Do not accidentally create a second empty database.

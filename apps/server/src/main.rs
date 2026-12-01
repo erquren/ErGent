@@ -289,6 +289,20 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let cli = Cli::parse();
+    let service = matches!(cli.command, Command::Run { .. });
+    if !matches!(
+        cli.command,
+        Command::Run {
+            update_control: Some(_),
+            ..
+        }
+    ) {
+        if let Some(code) =
+            ergent_updater::dispatch(ergent_updater::Role::Server, &cli.database, service).await?
+        {
+            std::process::exit(code);
+        }
+    }
     let database = || storage::open(&cli.database);
     match cli.command {
         Command::SetupCode => setup::console_code(&database().await?, true).await?,

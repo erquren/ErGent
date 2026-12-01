@@ -7,8 +7,8 @@ One container runs Server and the built web UI. Agents remain native on developm
 
 ## 先选部署入口 / Choose the right guide
 
-- 下载的是解压即用的原生包？使用[服务端启动说明](server.md)：推荐 `./start-server.sh`；直接运行二进制必须加 `--web "$PWD/web"`。原生包也支持同机 Nginx、原生 TLS 和本机/SSH 测试，不需要 Docker。
-  For an extracted native archive, use the package guide and launch script. Docker is optional; native direct launches need the explicit bundled web path.
+- 下载的是解压即用的原生包？使用[服务端启动说明](server.md)：推荐 `./start-server.sh`；直接运行新版原生包也会加载包内网页。原生包也支持同机 Nginx、原生 TLS 和本机/SSH 测试，不需要 Docker。
+  For an extracted native archive, use the package guide and launch script. Docker is optional; native releases select their bundled web UI.
 - 本文容器数据库是 `/data/server.db`，位于持久化卷；原生包默认是包目录的 `.local/server.db`。若以前显式使用 `data/server.db` 或其他路径，继续指向那份实际数据；切换部署方式不会自动迁移数据库。
   Docker uses `/data/server.db`; native packages default to `.local/server.db`. Preserve any explicitly chosen database path. Switching deployment methods does not migrate data automatically.
 - Docker 默认用下面的原生 HTTPS 流程；已有代理可选[宿主机 Nginx](#可选复用宿主机-nginx)或[已有 Nginx 容器](#可选复用已有-nginx-容器)。仅本机开发使用[独立 dev-http 配置](#仅限本机开发显式-dev-http)。只启动一套 Server，并在管理命令中沿用同一 Compose 文件和数据卷。

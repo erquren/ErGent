@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ergent-updater = { path = "../../crates/updater" }
 ergent-cli-input = { path = "../../crates/cli-input" }
 anyhow.workspace = true
 serde.workspace = true

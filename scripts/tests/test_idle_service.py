@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import socket
+import shutil
+import signal
 import sqlite3
 import subprocess
 import tempfile
@@ -25,6 +27,68 @@ def eventually(check, timeout=25):
 
 @unittest.skipUnless(os.environ.get('ERGENT_TEST_BIN_DIR'), 'requires native test binaries')
 class IdleServiceTests(unittest.TestCase):
+    def test_packaged_run_manages_both_services_without_external_tools(self):
+        binaries = Path(os.environ['ERGENT_TEST_BIN_DIR']).resolve()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            root = Path(tmp)
+            package = binaries
+            if not (binaries / 'manifest.json').is_file():
+                package = root / 'installed bundle'
+                (package / 'web').mkdir(parents=True)
+                (package / 'web/index.html').write_text('bundled UI')
+                (package / 'manifest.json').write_text(json.dumps(dict(
+                    nativeUpdater=True, idleUpdateProtocol=1, version='2.1.0', platform='fixture',
+                    target='fixture', dirty=False, files={})))
+            env = {**os.environ, 'PATH': '', 'HTTPS_PROXY': 'http://127.0.0.1:1'}
+            with socket.socket() as s:
+                s.bind(('127.0.0.1', 0))
+                addr = f'127.0.0.1:{s.getsockname()[1]}'
+            origin = 'http://' + addr
+            env.update(ERGENT_LISTEN=addr, ERGENT_ORIGIN=origin)
+            env.pop('ERGENT_WEB', None)
+            env.pop('ERGENT_DATABASE', None)
+
+            def start(name, data):
+                exe = name + ('.exe' if os.name == 'nt' else '')
+                if package != binaries:
+                    shutil.copy2(binaries / exe, package / exe)
+                log = stack.enter_context((root / (name + '.log')).open('w'))
+                outer = subprocess.Popen([str(package / exe), 'run'], env=env, cwd=root, stdout=log, stderr=log)
+                state = Path(str(data) + '.updates')
+                def cleanup():
+                    if outer.poll() is None:
+                        for marker in state.glob('run-*/ready'):
+                            try:
+                                os.kill(int(marker.read_text()), signal.SIGTERM)
+                            except ProcessLookupError:
+                                pass
+                        outer.terminate()
+                        outer.wait(10)
+                stack.callback(cleanup)
+                eventually(lambda: list(state.glob('run-*/ready')) or outer.poll() is not None)
+                self.assertIsNone(outer.poll(), (root / (name + '.log')).read_text(errors='replace'))
+                marker, = state.glob('run-*/ready')
+                pid = marker.read_text()
+                self.assertNotEqual(str(outer.pid), pid)
+                return outer, marker.with_name('request'), pid
+
+            db = root / '.local/server.db'
+            server = start('ergent-server', db)
+            with urllib.request.urlopen(origin, timeout=5) as r:
+                self.assertEqual(r.read(), (package / 'web/index.html').read_bytes())
+            token = uuid.uuid4().hex
+            with contextlib.closing(sqlite3.connect(db)) as conn:
+                conn.execute("INSERT INTO users VALUES('u','u','test')")
+                conn.execute("INSERT INTO machines(id,owner_id,name,os,arch,credential_hash) VALUES('m','u','test','os','arch',?)",
+                             (hashlib.sha256(token.encode()).hexdigest(),))
+                conn.commit()
+            cfg = root / '.local/agent.json'
+            cfg.write_text(json.dumps(dict(machineId='m', server=origin, secret=token)))
+            agent = start('ergent-client', cfg)
+            for process, request, pid in [agent, server]:
+                request.write_text(pid)
+                self.assertEqual(process.wait(30), 0)
+
     def test_unattended_terminal_survives_pending_server_and_agent_upgrades(self):
         binaries = Path(os.environ['ERGENT_TEST_BIN_DIR']).resolve()
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
